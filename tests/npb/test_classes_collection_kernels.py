@@ -15,6 +15,7 @@ Collaborators patched at their locations inside the module under test:
 """
 import logging
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import MagicMock, call, mock_open, patch
@@ -2011,3 +2012,95 @@ class TestSpiceKernelsCollectionValidate:
 
         messages = [(r[1], r[2]) for r in caplog.record_tuples]
         assert messages == expected
+
+
+# ===========================================================================
+# SpiceKernelsCollection._check_listed_products_present
+# ===========================================================================
+
+_CHECKING_PRESENCE = (
+    "INFO", "-- Checking that all the kernels from list are present...")
+_NOT_PRESENT = (
+    "ERROR", "-- The following products from the list are not present:")
+
+
+class TestSpiceKernelsCollectionCheckListedProductsPresent:
+    """Tests for SpiceKernelsCollection._check_listed_products_present."""
+
+    @staticmethod
+    def _make_obj(
+            pds_version: str, staging: Path, kernel_list: list[str],
+            staged: list[str]) -> SpiceKernelsCollection:
+        """Build a collection with the given files in its staging area."""
+        # Create each staged file, empty, along with its folders: only their
+        # presence is checked.
+        for relative_path in staged:
+            path = staging / relative_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+
+        setup = _Setup(
+            pds_version=pds_version,
+            staging_directory=str(staging),
+            mission_start="2000-01-01T00:00:00.000Z",
+            mission_finish="2040-01-01T00:00:00.000Z",
+        )
+        # The collection LID needs configuration that these tests do not use.
+        with patch(_SET_LID):
+            return SpiceKernelsCollection(
+                setup, make_bundle(), make_kernels(kernel_list))
+
+    @pytest.mark.parametrize("pds_version, staged", [
+        pytest.param(
+            "3", ["data/ck/kernel.bc",
+                  "extras/orbnum/orbit.orb",
+                  "extras/mk/meta.tm"],
+            id="pds3"),
+        pytest.param(
+            "4", ["spice_kernels/ck/kernel.bc",
+                  "miscellaneous/orbnum/orbit.orb",
+                  "spice_kernels/mk/meta.tm"],
+            id="pds4"),
+    ])
+    def test_all_products_staged(
+            self, pds_version: str, staged: list[str], tmp_path: Path,
+            caplog: pytest.LogCaptureFixture) -> None:
+        """A kernel, an ORBNUM file and a meta-kernel, each staged in the
+        folder of its kind for the PDS version, are all found: 'OK' and a
+        blank line are logged."""
+        # List the three kinds of product, all of them staged
+        obj = self._make_obj(
+            pds_version, tmp_path, ["kernel.bc", "orbit.orb", "meta.tm"], staged)
+
+        # Run the presence check on its own
+        with caplog.at_level(logging.INFO):
+            obj._check_listed_products_present()
+
+        # Nothing is reported as missing
+        assert _logged(caplog) == [
+            _CHECKING_PRESENCE, ("INFO", "   OK"), ("INFO", "")]
+
+    @pytest.mark.parametrize("pds_version, staged", [
+        pytest.param("3", ["data/ck/kernel.bc"], id="pds3"),
+        pytest.param("4", ["spice_kernels/ck/kernel.bc"], id="pds4"),
+    ])
+    def test_missing_products_are_all_logged_before_the_error(
+            self, pds_version: str, staged: list[str], tmp_path: Path,
+            caplog: pytest.LogCaptureFixture) -> None:
+        """With two of the three listed products not staged, both are logged
+        and only then NPBError is raised."""
+        # Only the first of the listed products is staged
+        obj = self._make_obj(
+            pds_version, tmp_path,
+            ["kernel.bc", "missing.bc", "missing.bsp"], staged)
+
+        # Run the presence check, which stops the execution
+        with caplog.at_level(logging.INFO), pytest.raises(
+                NPBError, match="Some products from the list are not present."):
+            obj._check_listed_products_present()
+
+        # Every missing product is named, the staged one is not, and there is
+        # no 'OK' line
+        assert _logged(caplog) == [
+            _CHECKING_PRESENCE, _NOT_PRESENT,
+            ("ERROR", "   missing.bc"), ("ERROR", "   missing.bsp")]

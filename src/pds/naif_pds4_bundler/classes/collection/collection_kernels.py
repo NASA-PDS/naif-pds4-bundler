@@ -444,26 +444,16 @@ class SpiceKernelsCollection(Collection):
              ``file_name``, ``file_size``, ``md5_checksum``, ``object_length``,
              ``kernel_type``, and ``encoding_type``.
         """
-        #
-        # Check that all the kernels from the list are present
-        #
-        logging.info("-- Checking that all the kernels from list are present...")
+        self._check_listed_products_present()
 
-        # Staging folder of each kind of product for the PDS version. Each one
-        # starts and ends with a separator, so it can sit between the staging
-        # directory and the product name. Orbnum files and meta-kernels are one
-        # level deeper, in "orbnum" and "mk"; for the kernels, the type folder
-        # is added in the checks below.
+        #
+        # Check that all the kernels have been labeled.
+        #
+        # Staging folder of the kernels for the PDS version. It starts and ends
+        # with a separator, so it can sit between the staging directory and the
+        # kernel type folder.
         pds_version = self.setup.pds_version
         ker_dir = os.sep + archive_subdirectory("kernel", pds_version) + os.sep
-        orbnum_dir = (
-            os.sep + archive_subdirectory("orbnum", pds_version)
-            + os.sep + "orbnum" + os.sep
-        )
-        mk_dir = (
-            os.sep + archive_subdirectory("mk", pds_version)
-            + os.sep + "mk" + os.sep
-        )
 
         # PDS3 labels have the .lbl extension and PDS4 labels the .xml one.
         if pds_version == "3":
@@ -472,39 +462,6 @@ class SpiceKernelsCollection(Collection):
         else:
             lbl_ext = ".xml"
 
-        non_present_products = []
-        for product in self.list.kernel_list:
-            if (
-                not os.path.exists(
-                    self.setup.staging_directory
-                    + ker_dir
-                    + extension_to_type(product)
-                    + os.sep
-                    + product
-                )
-                and not os.path.exists(
-                    self.setup.staging_directory + orbnum_dir + product
-                )
-                and not os.path.exists(self.setup.staging_directory + mk_dir + product)
-            ):
-                non_present_products.append(product)
-
-        if non_present_products:
-            logging.error("-- The following products from the list are not present:")
-            for product in non_present_products:
-                logging.error('   %s', product)
-
-            # Report all missing products before terminating so the user can
-            # address every gap in a single run.
-            raise NPBError("Some products from the list are not present.")
-
-        else:
-            logging.info("   OK")
-        logging.info("")
-
-        #
-        # Check that all the kernels have been labeled.
-        #
         logging.info("-- Checking that all the kernels have been labeled...")
 
         non_labeled_products = []
@@ -605,3 +562,59 @@ class SpiceKernelsCollection(Collection):
                 logging.info('   %s', element)
             logging.info('')
         logging.info('')
+
+    def _check_listed_products_present(self) -> None:
+        """Check that every product in the kernel list is staged.
+
+        A product can be staged as a kernel, an ORBNUM file or a meta-kernel.
+
+        :raises NPBError: If any listed product is not staged, after logging
+                          all the missing ones.
+        """
+        logging.info("-- Checking that all the kernels from list are present...")
+
+        # Staging folder of each kind of product for the PDS version. Each one
+        # starts and ends with a separator, so it can sit between the staging
+        # directory and the product name. Orbnum files and meta-kernels are one
+        # level deeper, in "orbnum" and "mk"; for the kernels, the type folder
+        # is added in the check below.
+        pds_version = self.setup.pds_version
+        ker_dir = os.sep + archive_subdirectory("kernel", pds_version) + os.sep
+        orbnum_dir = (
+            os.sep + archive_subdirectory("orbnum", pds_version)
+            + os.sep + "orbnum" + os.sep
+        )
+        mk_dir = (
+            os.sep + archive_subdirectory("mk", pds_version)
+            + os.sep + "mk" + os.sep
+        )
+
+        non_present_products = []
+        for product in self.list.kernel_list:
+            if (
+                not os.path.exists(
+                    self.setup.staging_directory
+                    + ker_dir
+                    + extension_to_type(product)
+                    + os.sep
+                    + product
+                )
+                and not os.path.exists(
+                    self.setup.staging_directory + orbnum_dir + product
+                )
+                and not os.path.exists(self.setup.staging_directory + mk_dir + product)
+            ):
+                non_present_products.append(product)
+
+        if non_present_products:
+            logging.error("-- The following products from the list are not present:")
+            for product in non_present_products:
+                logging.error('   %s', product)
+
+            # Report all missing products before terminating so the user can
+            # address every gap in a single run.
+            raise NPBError("Some products from the list are not present.")
+
+        else:
+            logging.info("   OK")
+        logging.info("")
