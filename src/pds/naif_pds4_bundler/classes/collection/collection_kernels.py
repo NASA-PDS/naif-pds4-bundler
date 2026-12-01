@@ -446,62 +446,7 @@ class SpiceKernelsCollection(Collection):
         """
         self._check_listed_products_present()
 
-        #
-        # Check that all the kernels have been labeled.
-        #
-        # Staging folder of the kernels for the PDS version. It starts and ends
-        # with a separator, so it can sit between the staging directory and the
-        # kernel type folder.
-        pds_version = self.setup.pds_version
-        ker_dir = os.sep + archive_subdirectory("kernel", pds_version) + os.sep
-
-        # PDS3 labels have the .lbl extension and PDS4 labels the .xml one.
-        if pds_version == "3":
-            lbl_ext = ".lbl"
-
-        else:
-            lbl_ext = ".xml"
-
-        logging.info("-- Checking that all the kernels have been labeled...")
-
-        non_labeled_products = []
-        for product in self.product:
-            # PDS3 meta-kernels (.tm) are not labeled; all other products in
-            # both PDS versions must have both a kernel file and a label file.
-            if (
-                not (self.setup.pds_version == "3" and ".tm" in product.name)
-                and (
-                    not os.path.exists(
-                        self.setup.staging_directory
-                        + ker_dir
-                        + product.type
-                        + os.sep
-                        + product.name
-                    )
-                    or not os.path.exists(
-                        self.setup.staging_directory
-                        + ker_dir
-                        + product.type
-                        + os.sep
-                        + product.name.split(".")[0]
-                        + lbl_ext
-                    )
-                )
-            ):
-                non_labeled_products.append(product.name)
-
-        if non_labeled_products:
-            logging.error("-- The following products have not been labeled:")
-            for product in non_labeled_products:
-                logging.error('   %s', product)
-
-            # PDS3 labeling is not yet implemented; termination is deferred
-            # until it is. For PDS4, all products must be labeled.
-            if self.setup.pds_version == "4":
-                raise NPBError("Some products have not been labeled.")
-
-        else:
-            logging.info("   OK")
+        self._check_products_labeled()
 
         #
         # Exit the method if no products are present in collection
@@ -618,3 +563,66 @@ class SpiceKernelsCollection(Collection):
         else:
             logging.info("   OK")
         logging.info("")
+
+    def _check_products_labeled(self) -> None:
+        """Check that every product in the collection is staged with its label.
+
+        PDS3 meta-kernels are left out, since they have no label. In PDS3 the
+        unlabeled products are only logged.
+
+        :raises NPBError: In PDS4, if any product lacks its file or its label,
+                          after logging all of them.
+        """
+        # Staging folder of the kernels for the PDS version. It starts and ends
+        # with a separator, so it can sit between the staging directory and the
+        # kernel type folder.
+        pds_version = self.setup.pds_version
+        ker_dir = os.sep + archive_subdirectory("kernel", pds_version) + os.sep
+
+        # PDS3 labels have the .lbl extension and PDS4 labels the .xml one.
+        if pds_version == "3":
+            lbl_ext = ".lbl"
+
+        else:
+            lbl_ext = ".xml"
+
+        logging.info("-- Checking that all the kernels have been labeled...")
+
+        non_labeled_products = []
+        for product in self.product:
+            # PDS3 meta-kernels (.tm) are not labeled; all other products in
+            # both PDS versions must have both a kernel file and a label file.
+            if (
+                not (self.setup.pds_version == "3" and ".tm" in product.name)
+                and (
+                    not os.path.exists(
+                        self.setup.staging_directory
+                        + ker_dir
+                        + product.type
+                        + os.sep
+                        + product.name
+                    )
+                    or not os.path.exists(
+                        self.setup.staging_directory
+                        + ker_dir
+                        + product.type
+                        + os.sep
+                        + product.name.split(".")[0]
+                        + lbl_ext
+                    )
+                )
+            ):
+                non_labeled_products.append(product.name)
+
+        if non_labeled_products:
+            logging.error("-- The following products have not been labeled:")
+            for product in non_labeled_products:
+                logging.error('   %s', product)
+
+            # PDS3 labeling is not yet implemented; termination is deferred
+            # until it is. For PDS4, all products must be labeled.
+            if self.setup.pds_version == "4":
+                raise NPBError("Some products have not been labeled.")
+
+        else:
+            logging.info("   OK")

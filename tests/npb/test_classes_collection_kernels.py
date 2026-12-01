@@ -2104,3 +2104,167 @@ class TestSpiceKernelsCollectionCheckListedProductsPresent:
         assert _logged(caplog) == [
             _CHECKING_PRESENCE, _NOT_PRESENT,
             ("ERROR", "   missing.bc"), ("ERROR", "   missing.bsp")]
+
+
+# ===========================================================================
+# SpiceKernelsCollection._check_products_labeled
+# ===========================================================================
+
+_CHECKING_LABELS = (
+    "INFO", "-- Checking that all the kernels have been labeled...")
+_NOT_LABELED = ("ERROR", "-- The following products have not been labeled:")
+
+
+class TestSpiceKernelsCollectionCheckProductsLabeled:
+    """Tests for SpiceKernelsCollection._check_products_labeled."""
+
+    @staticmethod
+    def _make_obj(
+            pds_version: str, staging: Path, names: list[str],
+            staged: list[str]) -> SpiceKernelsCollection:
+        """Build a collection of the named products, with the given files in
+        its staging area."""
+        # Create each staged file, empty, along with its folders: only their
+        # presence is checked.
+        for relative_path in staged:
+            path = staging / relative_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+
+        setup = _Setup(
+            pds_version=pds_version,
+            staging_directory=str(staging),
+            mission_start="2000-01-01T00:00:00.000Z",
+            mission_finish="2040-01-01T00:00:00.000Z",
+        )
+        # The collection LID needs configuration that these tests do not use.
+        with patch(_SET_LID):
+            obj = SpiceKernelsCollection(setup, make_bundle(), make_kernels())
+
+        # The products have no 'path': the check can only rely on their name
+        # and type. All of them are treated as CKs.
+        obj.product = [SimpleNamespace(name=name, type="ck") for name in names]
+        return obj
+
+    @pytest.mark.parametrize("pds_version, staged", [
+        pytest.param(
+            "3", ["data/ck/kernel.bc", "data/ck/kernel.lbl"], id="pds3"),
+        pytest.param(
+            "4", ["spice_kernels/ck/kernel.bc",
+                  "spice_kernels/ck/kernel.xml"],
+            id="pds4"),
+    ])
+    def test_all_products_labeled(
+            self, pds_version: str, staged: list[str], tmp_path: Path,
+            caplog: pytest.LogCaptureFixture) -> None:
+        """A product staged with the label of its PDS version passes the
+        check: 'OK' is logged, with no blank line after it."""
+        # One product, with both its file and its label
+        obj = self._make_obj(pds_version, tmp_path, ["kernel.bc"], staged)
+
+        # Run the label check on its own
+        with caplog.at_level(logging.INFO):
+            obj._check_products_labeled()
+
+        # Nothing is reported as unlabeled
+        assert _logged(caplog) == [_CHECKING_LABELS, ("INFO", "   OK")]
+
+    @pytest.mark.parametrize("staged", [
+        pytest.param([], id="nothing-staged"),
+        pytest.param(
+            ["data/ck/first.bc", "data/ck/second.bc"], id="labels-missing"),
+        pytest.param(
+            ["data/ck/first.lbl", "data/ck/second.lbl"], id="files-missing"),
+        pytest.param(
+            ["data/ck/first.bc", "data/ck/first.xml",
+             "data/ck/second.bc", "data/ck/second.xml"],
+            id="pds4-labels-only"),
+    ])
+    def test_unlabeled_pds3_products_are_only_logged(
+            self, staged: list[str], tmp_path: Path,
+            caplog: pytest.LogCaptureFixture) -> None:
+        """PDS3 products lacking their file or their '.lbl' label are all
+        logged, and no error is raised."""
+        # Two products, neither of them complete
+        obj = self._make_obj(
+            "3", tmp_path, ["first.bc", "second.bc"], staged)
+
+        # Run the label check, which returns normally
+        with caplog.at_level(logging.INFO):
+            obj._check_products_labeled()
+
+        # Both products are named and there is no 'OK' line
+        assert _logged(caplog) == [
+            _CHECKING_LABELS, _NOT_LABELED,
+            ("ERROR", "   first.bc"), ("ERROR", "   second.bc")]
+
+    @pytest.mark.parametrize("names, staged", [
+        pytest.param(
+            ["first.bc", "second.bc"], [], id="nothing-staged"),
+        pytest.param(
+            ["first.bc", "second.bc"],
+            ["spice_kernels/ck/first.bc", "spice_kernels/ck/second.bc"],
+            id="labels-missing"),
+        pytest.param(
+            ["first.bc", "second.bc"],
+            ["spice_kernels/ck/first.xml", "spice_kernels/ck/second.xml"],
+            id="files-missing"),
+        pytest.param(
+            ["first.tm", "second.tm"],
+            ["spice_kernels/ck/first.tm", "spice_kernels/ck/second.tm"],
+            id="meta-kernels-without-label"),
+    ])
+    def test_unlabeled_pds4_products_raise_after_all_are_logged(
+            self, names: list[str], staged: list[str], tmp_path: Path,
+            caplog: pytest.LogCaptureFixture) -> None:
+        """PDS4 products lacking their file or their label, meta-kernels
+        included, are all logged and only then NPBError is raised."""
+        # Two products, neither of them complete
+        obj = self._make_obj("4", tmp_path, names, staged)
+
+        # Run the label check, which stops the execution
+        with caplog.at_level(logging.INFO), pytest.raises(
+                NPBError, match="Some products have not been labeled."):
+            obj._check_products_labeled()
+
+        # Both products are named and there is no 'OK' line
+        assert _logged(caplog) == [
+            _CHECKING_LABELS, _NOT_LABELED,
+            ("ERROR", f"   {names[0]}"), ("ERROR", f"   {names[1]}")]
+
+    def test_pds3_meta_kernel_is_not_checked(
+            self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+        """A PDS3 meta-kernel passes the check with neither a file nor a label
+        staged."""
+        # A meta-kernel, with an empty staging area
+        obj = self._make_obj("3", tmp_path, ["meta.tm"], [])
+
+        # Run the label check on its own
+        with caplog.at_level(logging.INFO):
+            obj._check_products_labeled()
+
+        # The meta-kernel is not reported
+        assert _logged(caplog) == [_CHECKING_LABELS, ("INFO", "   OK")]
+
+    @pytest.mark.parametrize("pds_version, staged", [
+        pytest.param(
+            "3", ["data/ck/kernel.v2.bc", "data/ck/kernel.lbl"], id="pds3"),
+        pytest.param(
+            "4", ["spice_kernels/ck/kernel.v2.bc",
+                  "spice_kernels/ck/kernel.xml"],
+            id="pds4"),
+    ])
+    def test_label_name_is_cut_at_the_first_dot(
+            self, pds_version: str, staged: list[str], tmp_path: Path,
+            caplog: pytest.LogCaptureFixture) -> None:
+        """For a product name with two dots, the label looked for is named
+        after the part before the first one."""
+        # The label of 'kernel.v2.bc' is staged as 'kernel' plus the extension
+        obj = self._make_obj(pds_version, tmp_path, ["kernel.v2.bc"], staged)
+
+        # Run the label check on its own
+        with caplog.at_level(logging.INFO):
+            obj._check_products_labeled()
+
+        # That label is accepted
+        assert _logged(caplog) == [_CHECKING_LABELS, ("INFO", "   OK")]
