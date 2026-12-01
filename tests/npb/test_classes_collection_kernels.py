@@ -2268,3 +2268,139 @@ class TestSpiceKernelsCollectionCheckProductsLabeled:
 
         # That label is accepted
         assert _logged(caplog) == [_CHECKING_LABELS, ("INFO", "   OK")]
+
+
+# ===========================================================================
+# SpiceKernelsCollection._log_label_fields
+# ===========================================================================
+
+_PDS4_FIELDS = (
+    "logical_identifier", "version_id", "title", "description",
+    "start_date_time", "stop_date_time", "file_name", "file_size",
+    "md5_checksum", "object_length", "kernel_type", "encoding_type")
+
+_DISPLAY_HEADER = [
+    ("INFO", ""),
+    ("INFO", "-- Providing relevant fields of labels for visual inspection."),
+    ("INFO", ""),
+]
+
+
+class TestSpiceKernelsCollectionLogLabelFields:
+    """Tests for SpiceKernelsCollection._log_label_fields."""
+
+    @staticmethod
+    def _make_obj(
+            pds_version: str, folder: Path,
+            labels: list[str]) -> SpiceKernelsCollection:
+        """Build a collection with one product per label text."""
+        setup = _Setup(
+            pds_version=pds_version,
+            mission_start="2000-01-01T00:00:00.000Z",
+            mission_finish="2040-01-01T00:00:00.000Z",
+        )
+        # The collection LID needs configuration that these tests do not use.
+        with patch(_SET_LID):
+            obj = SpiceKernelsCollection(setup, make_bundle(), make_kernels())
+
+        # Write each label to its own file: the products only need the path of
+        # their label.
+        for number, text in enumerate(labels):
+            path = folder / f"label_{number}"
+            path.write_text(text, encoding="utf-8")
+            obj.product.append(
+                SimpleNamespace(label=SimpleNamespace(name=str(path))))
+
+        return obj
+
+    @pytest.mark.parametrize("pds_version, labels, expected_fields", [
+        pytest.param(
+            "3",
+            ["PRODUCT_ID = 'a.bc'\n"
+             "RECORD_TYPE = FIXED_LENGTH\n"
+             "RECORD_BYTES = 1024\n"
+             "^SPICE_KERNEL = 'a.bc'\n"
+             "  DESCRIPTION = 'First'\n",
+             "RECORD_TYPE = STREAM\n"
+             "RECORD_BYTES = 80\n"
+             "^SPICE_KERNEL = 'b.bsp'\n"
+             "  DESCRIPTION = 'Second'\n"],
+            [("INFO", "   RECORD_TYPE = FIXED_LENGTH"),
+             ("INFO", "   RECORD_TYPE = STREAM"),
+             ("INFO", ""),
+             ("INFO", "   RECORD_BYTES = 1024"),
+             ("INFO", "   RECORD_BYTES = 80"),
+             ("INFO", ""),
+             ("INFO", "   ^SPICE_KERNEL = 'a.bc'"),
+             ("INFO", "   ^SPICE_KERNEL = 'b.bsp'"),
+             ("INFO", ""),
+             ("INFO", "   DESCRIPTION = 'First'"),
+             ("INFO", "   DESCRIPTION = 'Second'"),
+             ("INFO", "")],
+            id="pds3"),
+        pytest.param(
+            "4",
+            ["<Product_Observational>\n" + "".join(
+                f"  <{field}>{value}</{field}>\n" for field in _PDS4_FIELDS)
+             for value in ("first", "second")],
+            [line for field in _PDS4_FIELDS for line in (
+                ("INFO", f"   <{field}>first</{field}>"),
+                ("INFO", f"   <{field}>second</{field}>"),
+                ("INFO", ""))],
+            id="pds4"),
+    ])
+    def test_key_fields_are_logged_grouped_by_field(
+            self, pds_version: str, labels: list[str],
+            expected_fields: list[tuple[str, str]], tmp_path: Path,
+            caplog: pytest.LogCaptureFixture) -> None:
+        """The lines of two labels that hold a key field of the PDS version
+        are logged without their indentation, grouped by field, with a blank
+        line after each group. Other lines are left out."""
+        # Two products with their labels
+        obj = self._make_obj(pds_version, tmp_path, labels)
+
+        # Run the label display on its own
+        with caplog.at_level(logging.INFO):
+            obj._log_label_fields()
+
+        # The header, one group per field and a final blank line
+        assert _logged(caplog) == [
+            *_DISPLAY_HEADER, *expected_fields, ("INFO", "")]
+
+
+# ===========================================================================
+# SpiceKernelsCollection.validate: order of the steps
+# ===========================================================================
+
+class TestSpiceKernelsCollectionValidateSteps:
+    """Tests for the sequence run by SpiceKernelsCollection.validate."""
+
+    @pytest.mark.parametrize("products, expected_calls", [
+        pytest.param(
+            [], [call.presence(), call.labeled()],
+            id="empty-collection"),
+        pytest.param(
+            ["product"], [call.presence(), call.labeled(), call.display()],
+            id="collection-with-products"),
+    ])
+    def test_steps_run_in_order(
+            self, products: list[str], expected_calls: list) -> None:
+        """The presence and label checks always run, in that order. The label
+        display follows only when the collection has products."""
+        # A collection whose three steps only record that they were called
+        with patch(_SET_LID):
+            obj = SpiceKernelsCollection(
+                _Setup(pds_version="3", mission_start="", mission_finish=""),
+                make_bundle(), make_kernels())
+        obj.product = products
+        steps = MagicMock()
+
+        # Run the validation
+        with patch.object(obj, "_check_listed_products_present",
+                          steps.presence), \
+             patch.object(obj, "_check_products_labeled", steps.labeled), \
+             patch.object(obj, "_log_label_fields", steps.display):
+            obj.validate()
+
+        # The steps that ran, in order
+        assert steps.mock_calls == expected_calls

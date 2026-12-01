@@ -434,15 +434,12 @@ class SpiceKernelsCollection(Collection):
     def validate(self) -> None:
         """Validate the SPICE Kernels collection.
 
-        The SPICE Kernels collection validation performs the following checks:
+        Check that every product in the kernel list is staged and that every
+        product in the collection is labeled. Then, if the collection has
+        products, log the key fields of their labels for visual inspection.
 
-           * check that all the kernels from the kernel list are present
-           * check that all the kernels have been labeled
-           * display the key elements of the labels for the user to do a visual
-             inspection. The key elements are: ``logical_identifier``, ``version_id``,
-             ``title``, ``description``, ``start_date_time``, ``stop_date_time``,
-             ``file_name``, ``file_size``, ``md5_checksum``, ``object_length``,
-             ``kernel_type``, and ``encoding_type``.
+        :raises NPBError: If a listed product is not staged or, in PDS4, if a
+                          product is not labeled.
         """
         self._check_listed_products_present()
 
@@ -454,59 +451,7 @@ class SpiceKernelsCollection(Collection):
         if not self.product:
             return
 
-        #
-        # Display the key elements of the labels for the user to do a visual
-        # check. The key elements are: logical_identifier, version_id, title,
-        # description, start_date_time, stop_date_time, file_name, file_size,
-        # md5_checksum, object_length, kernel_type, and encoding_type.
-        #
-        if self.setup.pds_version == "4":
-            elements = [
-                "logical_identifier",
-                "version_id",
-                "title",
-                "description",
-                "start_date_time",
-                "stop_date_time",
-                "file_name",
-                "file_size",
-                "md5_checksum",
-                "object_length",
-                "kernel_type",
-                "encoding_type",
-            ]
-        else:
-            elements = [
-                "RECORD_TYPE",
-                "RECORD_BYTES",
-                "SPICE_KERNEL",
-                "DESCRIPTION",
-            ]
-
-        elements_dict = dict.fromkeys(elements)
-
-        #TODO: Possible bug: when executed in PDS3 mode, self.product may have (?)
-        #      a metakernel. In PDS3, metakernels are not labeled, but this loop
-        #      will attempt to open the label for reading, causing a
-        #      FileNotFoundError exception.
-        for product in self.product:
-            with open(product.label.name, "r", encoding='utf-8') as p:
-                for line in p:
-                    for element in elements:
-                        if element in line:
-                            if not elements_dict[element]:
-                                elements_dict[element] = [line.strip()]
-                            else:
-                                elements_dict[element].append(line.strip())
-
-        logging.info("")
-        logging.info("-- Providing relevant fields of labels for visual inspection.")
-        logging.info("")
-        for key in elements_dict.keys():
-            for element in elements_dict[key]:
-                logging.info('   %s', element)
-            logging.info('')
-        logging.info('')
+        self._log_label_fields()
 
     def _check_listed_products_present(self) -> None:
         """Check that every product in the kernel list is staged.
@@ -626,3 +571,61 @@ class SpiceKernelsCollection(Collection):
 
         else:
             logging.info("   OK")
+
+    def _log_label_fields(self) -> None:
+        """Log the key fields of every product label for visual inspection.
+
+        The label lines are grouped by field. In PDS4 the fields are
+        ``logical_identifier``, ``version_id``, ``title``, ``description``,
+        ``start_date_time``, ``stop_date_time``, ``file_name``, ``file_size``,
+        ``md5_checksum``, ``object_length``, ``kernel_type`` and
+        ``encoding_type``. In PDS3 they are ``RECORD_TYPE``, ``RECORD_BYTES``,
+        ``SPICE_KERNEL`` and ``DESCRIPTION``.
+        """
+        if self.setup.pds_version == "4":
+            elements = [
+                "logical_identifier",
+                "version_id",
+                "title",
+                "description",
+                "start_date_time",
+                "stop_date_time",
+                "file_name",
+                "file_size",
+                "md5_checksum",
+                "object_length",
+                "kernel_type",
+                "encoding_type",
+            ]
+        else:
+            elements = [
+                "RECORD_TYPE",
+                "RECORD_BYTES",
+                "SPICE_KERNEL",
+                "DESCRIPTION",
+            ]
+
+        elements_dict = dict.fromkeys(elements)
+
+        # TODO: Possible bug: when executed in PDS3 mode, self.product may have (?)
+        #      a metakernel. In PDS3, metakernels are not labeled, but this loop
+        #      will attempt to open the label for reading, causing a
+        #      FileNotFoundError exception.
+        for product in self.product:
+            with open(product.label.name, "r", encoding='utf-8') as p:
+                for line in p:
+                    for element in elements:
+                        if element in line:
+                            if not elements_dict[element]:
+                                elements_dict[element] = [line.strip()]
+                            else:
+                                elements_dict[element].append(line.strip())
+
+        logging.info("")
+        logging.info("-- Providing relevant fields of labels for visual inspection.")
+        logging.info("")
+        for key in elements_dict.keys():
+            for element in elements_dict[key]:
+                logging.info('   %s', element)
+            logging.info('')
+        logging.info('')
