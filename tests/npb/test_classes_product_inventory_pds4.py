@@ -8,6 +8,7 @@ import pytest
 from pds.naif_pds4_bundler.classes.product.product import Product
 from pds.naif_pds4_bundler.classes.product.product_inventory import InventoryProduct
 from pds.naif_pds4_bundler.classes.product.product_inventory_pds4 import InventoryPDS4Product
+from pds.naif_pds4_bundler.classes.product.product_inventory_pds4 import find_previous_inventory
 
 
 class InventorySubclass(InventoryProduct):
@@ -95,6 +96,112 @@ class TestInventoryPDS4ProductInit:
         mock_write_product.assert_called_once()
 
         assert mock_glob.call_count == glob_call_count
+
+
+# ---------------------------------------------------------------------------
+# find_previous_inventory
+# ---------------------------------------------------------------------------
+
+# Stands in for the temporary directory in the expected values, which are
+# written before pytest creates it. The 'insight_spice' folder comes from the
+# mission acronym of the setup that inventory_helpers builds.
+ROOT = Path("ROOT")
+BUNDLE_COLLECTION = ROOT / "bundle" / "insight_spice" / "spice_kernels"
+STAGING_COLLECTION = ROOT / "staging" / "spice_kernels"
+
+INVENTORY_V1 = "collection_spice_kernels_inventory_v001.csv"
+INVENTORY_V2 = "collection_spice_kernels_inventory_v002.csv"
+INVENTORY_V3 = "collection_spice_kernels_inventory_v003.csv"
+INVENTORY_UNPARSEABLE = "collection_spice_kernels_inventory_vABC.csv"
+
+FIRST_RELEASE_LOGS = [
+    (logging.WARNING, '-- Default to version 1.'),
+    (logging.WARNING, '-- Make sure this is the first release of the archive.'),
+]
+NOT_FOUND_LOGS = [
+    (logging.WARNING, '-- Previous inventory file not found.'),
+    (logging.WARNING, '-- Default to version 1.'),
+    (logging.WARNING, '-- The version of this file might be incorrect.'),
+]
+
+
+def previous_found_logs(previous: Path, version: int) -> list:
+    """Log messages of a search that found a previous inventory."""
+    return [
+        (logging.INFO, f'-- Previous inventory file is: {previous}'),
+        (logging.INFO, f'-- Generate version {version}.'),
+    ]
+
+
+class TestFindPreviousInventory:
+    """Tests for find_previous_inventory."""
+
+    @pytest.mark.parametrize(
+        "increment, bundle_files, staging_files, previous, version, logs", [
+            pytest.param(
+                False, [], [],
+                "None", 1, FIRST_RELEASE_LOGS,
+                id="first_release"),
+            pytest.param(
+                True, [INVENTORY_V1], [],
+                str(BUNDLE_COLLECTION / INVENTORY_V1), 2,
+                previous_found_logs(BUNDLE_COLLECTION / INVENTORY_V1, 2),
+                id="previous_in_bundle"),
+            pytest.param(
+                True, [], [INVENTORY_V3],
+                str(STAGING_COLLECTION / INVENTORY_V3), 4,
+                previous_found_logs(STAGING_COLLECTION / INVENTORY_V3, 4),
+                id="previous_in_staging"),
+            pytest.param(
+                True, [INVENTORY_V1], [INVENTORY_V2],
+                str(STAGING_COLLECTION / INVENTORY_V2), 3,
+                previous_found_logs(STAGING_COLLECTION / INVENTORY_V2, 3),
+                id="latest_across_both"),
+            pytest.param(
+                True, [], [],
+                "None", 1, NOT_FOUND_LOGS,
+                id="no_previous"),
+            pytest.param(
+                True, [INVENTORY_UNPARSEABLE], [],
+                "None", 1, NOT_FOUND_LOGS,
+                id="unparseable_version"),
+        ])
+    def test_finds_previous_inventory_and_next_version(
+            self, increment, bundle_files, staging_files, previous, version,
+            logs, tmp_path, caplog, inventory_helpers):
+        """In an increment, the latest inventory of the bundle and staging
+        directories is returned with the version after it. With no inventory,
+        or none whose name has a version, and in a first release, no
+        inventory is returned and the version is 1. The search is logged.
+        """
+        # Point the setup at a temporary bundle and staging area, and create
+        # the collection folders with the inventory files of this case
+        setup = inventory_helpers.make_setup(increment=increment)
+        setup.bundle_directory = str(tmp_path / "bundle")
+        setup.staging_directory = str(tmp_path / "staging")
+        for directory, names in [(BUNDLE_COLLECTION, bundle_files),
+                                 (STAGING_COLLECTION, staging_files)]:
+            real_directory = tmp_path / directory.relative_to(ROOT)
+            real_directory.mkdir(parents=True)
+            for name in names:
+                (real_directory / name).touch()
+
+        # Search for the previous inventory, capturing the log messages
+        with caplog.at_level(logging.INFO):
+            found, new_version = find_previous_inventory(
+                setup, "spice_kernels")
+
+        # The temporary folder has a different name on every run, so it is
+        # replaced by 'ROOT' in what was returned and logged. The result is
+        # compared as text, so that 'no inventory' (None) is checked like
+        # any path.
+        def anonymised(text: object) -> str:
+            return str(text).replace(str(tmp_path), str(ROOT))
+
+        assert anonymised(found) == previous
+        assert new_version == version
+        assert [(r[1], anonymised(r[2])) for r in caplog.record_tuples] == [
+            (level, str(message)) for level, message in logs]
 
 
 # ---------------------------------------------------------------------------
