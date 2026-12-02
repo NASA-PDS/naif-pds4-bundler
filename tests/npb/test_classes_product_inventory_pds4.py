@@ -11,8 +11,8 @@ from pds.naif_pds4_bundler.classes.product.product_inventory_pds4 import Invento
 from pds.naif_pds4_bundler.classes.product.product_inventory_pds4 import find_previous_inventory
 
 
-class InventorySubclass(InventoryProduct):
-    """Stand-in for a version-specific inventory class."""
+class InventorySubclass(InventoryPDS4Product):
+    """Stand-in for a subclass of the PDS4 inventory class."""
 
 
 # ---------------------------------------------------------------------------
@@ -243,7 +243,7 @@ class TestInventoryPDS4ProductWriteProduct:
         assert written == 'P,urn:nasa:pds:test::1.0::1.0\n'
 
     def test_skips_inventory_products(self, inventory_helpers):
-        """InventoryProduct instances in collection.product are skipped."""
+        """InventoryPDS4Product instances in collection.product are skipped."""
         inventory_product = InventoryPDS4Product.__new__(InventoryPDS4Product)
         obj = self._make_obj(inventory_helpers, products=[inventory_product])
 
@@ -254,6 +254,28 @@ class TestInventoryPDS4ProductWriteProduct:
         handle = m()
         written = "".join(c.args[0] for c in handle.write.call_args_list)
         assert written == ''
+
+    def test_writes_inventories_that_are_not_pds4_ones(
+            self, inventory_helpers):
+        """An inventory product that is not a PDS4 one is not skipped, so it
+        is written like any other new product.
+        """
+        # An inventory of another kind, with what the listing reads from it
+        other_inventory = InventoryProduct.__new__(InventoryProduct)
+        other_inventory.lid = "urn:nasa:pds:test::1.0"
+        other_inventory.vid = "1.0"
+        other_inventory.new_product = True
+        obj = self._make_obj(inventory_helpers, products=[other_inventory])
+
+        # Write the inventory without touching a file on disk
+        m = mock_open()
+        with patch("builtins.open", m):
+            obj.write_product()
+
+        # The other inventory was listed as a new primary product
+        handle = m()
+        written = "".join(c.args[0] for c in handle.write.call_args_list)
+        assert written == 'P,urn:nasa:pds:test::1.0::1.0\n'
 
     def test_skips_non_new_products(self, inventory_helpers):
         """Products with new_product=False are not written."""
@@ -358,6 +380,30 @@ class TestInventoryPDS4ProductValidate:
         messages = [(r[1], r[2]) for r in caplog.record_tuples]
         assert messages == expected
 
+    def test_inventories_that_are_not_pds4_ones_are_validated(
+            self, caplog, inventory_helpers):
+        """An inventory product that is not a PDS4 one is not skipped, so an
+        error is logged when the inventory file does not list it.
+        """
+        # An inventory of another kind that the file below does not list
+        other_inventory = InventoryProduct.__new__(InventoryProduct)
+        other_inventory.lid = "urn:nasa:pds:missing::1.0"
+        obj = self._make_obj(inventory_helpers, products=[other_inventory])
+
+        # Validate against a file with a different product
+        csv_content = "P,urn:nasa:pds:other::1.0::1.0\r\n"
+        with patch("builtins.open", mock_open(read_data=csv_content)), \
+                caplog.at_level(logging.INFO):
+            obj.validate()
+
+        # The missing inventory was reported like any missing product
+        errors = [(r[1], r[2]) for r in caplog.record_tuples
+                  if r[1] == logging.ERROR]
+        assert errors == [(
+            logging.ERROR,
+            '      Product urn:nasa:pds:missing::1.0 not found. '
+            'Consider increment re-generation.')]
+
     def test_missing_product_logs_error(self, caplog, inventory_helpers):
         """An error is logged when a product is absent from the inventory file."""
         product = inventory_helpers.make_product(lid="urn:nasa:pds:missing::1.0")
@@ -380,13 +426,13 @@ class TestInventoryPDS4ProductValidate:
         assert messages == expected
 
     @pytest.mark.parametrize("inventory_class", [
-        pytest.param(InventoryProduct, id="base_class"),
+        pytest.param(InventoryPDS4Product, id="pds4_class"),
         pytest.param(InventorySubclass, id="subclass"),
     ])
     def test_inventory_products_skipped(
             self, caplog, inventory_class, inventory_helpers):
-        """Inventories, including subclasses of InventoryProduct, in the
-        collection are not validated.
+        """PDS4 inventories, subclasses included, in the collection are not
+        validated.
         """
         # Skip __init__: the product is only ever checked by its type, and
         # reading its 'lid' would fail if it were not skipped

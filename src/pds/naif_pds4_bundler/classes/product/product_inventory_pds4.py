@@ -116,7 +116,7 @@ class InventoryPDS4Product(InventoryProduct, PDS4Product):
                 # are added to the collection before generating the inventory
                 # product itself.
                 #
-                if not isinstance(product, InventoryProduct):
+                if not isinstance(product, InventoryPDS4Product):
                     if product.new_product:
                         line = f"P,{product.lid}::{product.vid}\r\n"
                         line = add_carriage_return(line, self.setup.eol_pds4)
@@ -138,7 +138,7 @@ class InventoryPDS4Product(InventoryProduct, PDS4Product):
         logging.info("      Check that all the products are in the collection.")
 
         for product in self.collection.product:
-            if not isinstance(product, InventoryProduct):
+            if not isinstance(product, InventoryPDS4Product):
                 product_found = False
                 with open(self.path, "r", encoding='utf-8') as c:
                     for line in c:
