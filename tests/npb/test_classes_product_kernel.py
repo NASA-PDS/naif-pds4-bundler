@@ -163,37 +163,8 @@ def build_product(
 # SpiceKernelProduct.__init__
 # ===========================================================================
 
-# Binary kernels are the extensions that start with "b"; the PDS3 and PDS4
-# labels describe them differently.
-FILE_FORMATS = {
-    "4": {
-        "binary": {"file_format": "Binary"},
-        "text": {"file_format": "Character"},
-    },
-    "3": {
-        "binary": {"file_format": "BINARY", "record_type": "FIXED_LENGTH",
-                   "record_bytes": "1024"},
-        "text": {"file_format": "ASCII", "record_type": "STREAM",
-                 "record_bytes": '"N/A"'},
-    },
-}
-
-
 class TestSpiceKernelProductInit:
     """Tests for SpiceKernelProduct.__init__, product_lid, and product_vid."""
-
-    def test_pds4_binary_kernel_sets_binary_file_format(
-            self, tmp_env, fake_product_init):
-        product, _, _ = build_product(
-            tmp_env, fake_product_init, name="test.bsp", pds_version="4")
-        assert product.file_format == "Binary"
-
-    def test_pds4_text_kernel_sets_character_file_format(
-            self, tmp_env, fake_product_init):
-        product, _, _ = build_product(
-            tmp_env, fake_product_init, name="test.tls", pds_version="4")
-        # extension_to_type is mocked; just verify Character branch
-        assert product.file_format == "Character"
 
     def test_pds4_lid_format(self, tmp_env, fake_product_init):
         product, setup, _ = build_product(
@@ -229,27 +200,16 @@ class TestSpiceKernelProductInit:
 
         assert product.collection_path == str(Path(f"{tmp_env['staging']}/spice_kernels/"))
 
-    def test_pds3_binary_kernel_sets_binary_file_format(
-            self, tmp_env, fake_product_init):
+    def test_pds3_collection_path_uses_data_dir(
+            self, tmp_env: dict, fake_product_init) -> None:
+        """A PDS3 kernel is staged in the 'data' subdirectory."""
+        # Build a PDS3 kernel product through the real constructor.
         product, _, _ = build_product(
             tmp_env, fake_product_init, name="test.bsp", pds_version="3")
-        assert product.file_format == "BINARY"
-        assert product.record_type == "FIXED_LENGTH"
-        assert product.record_bytes == "1024"
 
-        assert product.collection_path == str(Path(f"{tmp_env['staging']}/data/"))
-        assert product.maklabel_options == ['MAKLABEL_OPT']
-
-    def test_pds3_text_kernel_sets_ascii_file_format(
-            self, tmp_env, fake_product_init):
-        product, _, _ = build_product(
-            tmp_env, fake_product_init, name="test.tls", pds_version="3")
-        assert product.file_format == "ASCII"
-        assert product.record_type == "STREAM"
-        assert product.record_bytes == '"N/A"'
-
-        assert product.collection_path == str(Path(f"{tmp_env['staging']}/data/"))
-        assert product.maklabel_options == ['MAKLABEL_OPT']
+        # The collection path ends in 'data' inside the staging directory.
+        expected = str(Path(f"{tmp_env['staging']}/data/"))
+        assert product.collection_path == expected
 
     def test_kernel_already_in_staging_sets_new_product_true(
             self, tmp_env, fake_product_init):
@@ -376,35 +336,56 @@ class TestSpiceKernelProductInit:
         assert not hasattr(product, "maklabel_options")
 
     @pytest.mark.parametrize("pds_version", ["4", "3"])
-    @pytest.mark.parametrize("extension, kernel_type, kind", [
-        ("ti", "ik", "text"),
-        ("tf", "fk", "text"),
-        ("tm", "mk", "text"),
-        ("tsc", "sclk", "text"),
-        ("tls", "lsk", "text"),
-        ("tpc", "pck", "text"),
-        ("ten", "ek", "text"),
-        ("orb", "orb", "text"),
-        ("nrb", "orb", "text"),
-        ("bc", "ck", "binary"),
-        ("bsp", "spk", "binary"),
-        ("bpc", "pck", "binary"),
-        ("bes", "ek", "binary"),
-        ("bdb", "ek", "binary"),
-        ("bpe", "ek", "binary"),
-        ("bep", "ek", "binary"),
-        ("bds", "dsk", "binary"),
+    @pytest.mark.parametrize("extension, kernel_type", [
+        ("ti", "ik"),
+        ("tf", "fk"),
+        ("tm", "mk"),
+        ("tsc", "sclk"),
+        ("tls", "lsk"),
+        ("tpc", "pck"),
+        ("ten", "ek"),
+        ("orb", "orb"),
+        ("nrb", "orb"),
+        ("bc", "ck"),
+        ("bsp", "spk"),
+        ("bpc", "pck"),
+        ("bes", "ek"),
+        ("bdb", "ek"),
+        ("bpe", "ek"),
+        ("bep", "ek"),
+        ("bds", "dsk"),
     ])
-    def test_type_and_file_format_for_each_kernel_extension(
-            self, tmp_env, fake_product_init, pds_version, extension,
-            kernel_type, kind):
+    def test_type_is_derived_for_each_kernel_extension(
+            self, tmp_env: dict, fake_product_init, pds_version: str,
+            extension: str, kernel_type: str) -> None:
+        """The kernel type comes from the extension, in PDS3 and PDS4."""
+        # Build the product with the real 'extension_to_type', not the mock
+        # that always answers 'spk'.
         product, _, _ = build_product(
             tmp_env, fake_product_init, name=f"test.{extension}",
             pds_version=pds_version, type_side_effect=extension_to_type)
 
-        expected = FILE_FORMATS[pds_version][kind]
+        # The type is the one that belongs to the extension.
         assert product.type == kernel_type
-        assert {attr: getattr(product, attr) for attr in expected} == expected
+
+    @pytest.mark.parametrize("pds_version", ["4", "3"])
+    @pytest.mark.parametrize("attribute", [
+        "file_format", "record_type", "record_bytes"])
+    def test_label_fields_are_not_kept_on_the_product(
+            self, tmp_env: dict, fake_product_init, pds_version: str,
+            attribute: str) -> None:
+        """The product does not carry what the kernel labels derive.
+
+        The interchange format, record type and record bytes are worked out
+        by the labels, so none of them is set on the product in PDS3 or PDS4.
+        """
+        # Build a binary kernel product, the one that used to set them all.
+        product, _, _ = build_product(
+            tmp_env, fake_product_init, name="test.bsp",
+            pds_version=pds_version)
+
+        # None of the three names exists on it.
+        assert not hasattr(product, attribute)
 
 
 # ===========================================================================

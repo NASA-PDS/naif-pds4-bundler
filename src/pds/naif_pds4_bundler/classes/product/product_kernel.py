@@ -35,33 +35,11 @@ class SpiceKernelProduct(Product):
         self.collection = collection
         self.name = name
 
-        extension = name.split(".")[-1]
         self.type = extension_to_type(self.name)
 
         if setup.pds_version == "4":
-            #
-            # Determine if it is a binary or a text kernel.
-            #
-            if extension[0].lower() == "b":
-                self.file_format = "Binary"
-            else:
-                self.file_format = "Character"
-
             self.lid = self.product_lid()
             self.vid = self.product_vid()
-
-        else:
-            #
-            # Determine if it is a binary or a text kernel.
-            #
-            if extension[0].lower() == "b":
-                self.file_format = "BINARY"
-                self.record_type = "FIXED_LENGTH"
-                self.record_bytes = "1024"
-            else:
-                self.file_format = "ASCII"
-                self.record_type = "STREAM"
-                self.record_bytes = '"N/A"'
 
         # The kernel subdirectory depends on the PDS version (data or
         # spice_kernels).
