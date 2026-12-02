@@ -367,8 +367,9 @@ class SpiceKernelProduct(Product):
         """Embed the PDS3 label of this product into the kernel itself.
 
         The label file at ``self.label.name`` must already exist; this
-        method only reads it. Text kernels (``STREAM`` records) get it after
-        the architecture line, binary kernels get it in the DAF comment area.
+        method only reads it. Binary kernels (extension starting with
+        ``b``) get it in the DAF comment area, text kernels after the
+        architecture line.
 
         :raises NPBInternalError: if the label file does not exist.
         """
@@ -380,10 +381,10 @@ class SpiceKernelProduct(Product):
                 f'{self.label.name} does not exist.'
             )
 
-        if self.record_type == "STREAM":
-            self._insert_text_label()
-        else:
+        if self.name.split(".")[-1][0].lower() == "b":
             self._insert_binary_label()
+        else:
+            self._insert_text_label()
 
         logging.info("")
 

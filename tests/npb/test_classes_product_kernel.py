@@ -772,7 +772,6 @@ def bare_product():
     product = SpiceKernelProduct.__new__(SpiceKernelProduct)
     product.name = "fake_kernel.bsp"
     product.path = "/fake/fake_kernel.bsp"
-    product.record_type = "FIXED_LENGTH"
     product.label = MagicMock()
     product.label.name = "/fake/label.lbl"
     return product
@@ -792,23 +791,34 @@ def _open_factory(kernel_data=KERNEL_CONTENT, label_data=LABEL_CONTENT, written=
 class TestSpiceKernelProductInsertLabel:
     """Tests for SpiceKernelProduct.insert_label (the dispatcher)."""
 
-    @pytest.mark.parametrize("record_type, called, not_called", [
-        ("STREAM", "_insert_text_label", "_insert_binary_label"),
-        ("FIXED_LENGTH", "_insert_binary_label", "_insert_text_label"),
+    @pytest.mark.parametrize("name, expected_calls", [
+        ("fake_kernel.bsp", (0, 1)),
+        ("fake_kernel.bds", (0, 1)),
+        ("fake_kernel.ten", (1, 0)),
+        ("fake_kernel.tls", (1, 0)),
     ])
-    def test_dispatches_on_record_type(self, bare_product, tmp_path, record_type, called, not_called):
-        """STREAM kernels get a text insert, everything else a binary one."""
-        bare_product.record_type = record_type
+    def test_dispatches_on_extension(
+            self, bare_product: SpiceKernelProduct, tmp_path: Path,
+            name: str, expected_calls: tuple) -> None:
+        """The extension picks the insertion: 'b' is binary, the rest text.
+
+        A DAS kernel ('.bds') goes to the binary insertion and a text EK
+        ('.ten') to the text one. The expected calls are the number of text
+        and binary insertions, in that order.
+        """
+        # The product only has a name and a label file, nothing that says
+        # what kind of kernel it is besides the extension.
+        bare_product.name = name
         bare_product.label.name = str(tmp_path / "label.lbl")
         (tmp_path / "label.lbl").write_text(LABEL_CONTENT)
 
-        with patch.object(SpiceKernelProduct, "_insert_text_label") as mock_text, \
-             patch.object(SpiceKernelProduct, "_insert_binary_label") as mock_bin:
+        # Replace both insertions with mocks so only the choice is observed.
+        with patch.object(SpiceKernelProduct, "_insert_text_label") as text, \
+             patch.object(SpiceKernelProduct, "_insert_binary_label") as binary:
             bare_product.insert_label()
 
-        mocks = {"_insert_text_label": mock_text, "_insert_binary_label": mock_bin}
-        mocks[called].assert_called_once_with()
-        mocks[not_called].assert_not_called()
+        # Exactly one of the two insertions ran, and it was the expected one.
+        assert (text.call_count, binary.call_count) == expected_calls
 
     def test_logs_trailing_blank_line(self, bare_product, tmp_path, caplog):
         """The blank log line that used to close the label's __init__ now
@@ -822,23 +832,25 @@ class TestSpiceKernelProductInsertLabel:
 
         assert caplog.messages == [""]
 
-    @pytest.mark.parametrize("record_type", ["STREAM", "FIXED_LENGTH"])
+    @pytest.mark.parametrize(
+        "kernel_name", ["fake_kernel.ten", "fake_kernel.bsp"])
     @pytest.mark.parametrize("label_name", ["missing.lbl", "a_directory"])
     def test_raises_when_label_is_not_a_file(
-            self, bare_product, spiceypy_mock, tmp_path, record_type, label_name):
+            self, bare_product, spiceypy_mock, tmp_path, kernel_name,
+            label_name):
         """No label file at label.name is a pipeline-ordering bug: fail
         clearly, before the kernel is opened, for both kernel flavours."""
         (tmp_path / "a_directory").mkdir()
-        kernel = tmp_path / "fake_kernel.bsp"
+        kernel = tmp_path / kernel_name
         kernel.write_text(KERNEL_CONTENT)
+        bare_product.name = kernel_name
         bare_product.path = str(kernel)
-        bare_product.record_type = record_type
         bare_product.label.name = str(tmp_path / label_name)
 
         with pytest.raises(NPBInternalError, match=re.escape(label_name)) as excinfo:
             bare_product.insert_label()
 
-        assert "fake_kernel.bsp" in str(excinfo.value)
+        assert kernel_name in str(excinfo.value)
         assert "does not exist" in str(excinfo.value)
         assert kernel.read_text() == KERNEL_CONTENT
         spiceypy_mock.dafopw.assert_not_called()
