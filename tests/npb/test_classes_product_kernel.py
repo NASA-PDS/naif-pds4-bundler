@@ -799,7 +799,8 @@ class TestSpiceKernelProductInsertLabel:
             bare_product.insert_label()
 
         # Exactly one of the two insertions ran, and it was the expected one.
-        assert (text.call_count, binary.call_count) == expected_calls
+        actual_calls = (text.call_count, binary.call_count)
+        assert actual_calls == expected_calls
 
     def test_logs_trailing_blank_line(self, bare_product, tmp_path, caplog):
         """The blank log line that used to close the label's __init__ now
@@ -888,7 +889,8 @@ class TestInsertLabelRouting:
             product.insert_label()
 
         # Exactly one of the two insertions ran, and it was the expected one.
-        assert (text.call_count, binary.call_count) == expected_calls
+        actual_calls = (text.call_count, binary.call_count)
+        assert actual_calls == expected_calls
 
 
 class TestSpiceKernelProductInsertTextLabel:
