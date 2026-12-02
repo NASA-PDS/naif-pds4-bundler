@@ -10,6 +10,9 @@ from ...utils import (
     type_to_pds3_type,
 )
 
+# PDS3 string values keep their double quotes inside the label.
+_NOT_APPLICABLE = '"N/A"'
+
 
 class SpiceKernelPDS3Label(PDS3Label):
     """Class to generate a PDS3 SPICE Kernel Label.
@@ -34,7 +37,7 @@ class SpiceKernelPDS3Label(PDS3Label):
                 "BINARY", "FIXED_LENGTH", "1024")
         else:
             interchange_format, record_type, record_bytes = (
-                "ASCII", "STREAM", '"N/A"')
+                "ASCII", "STREAM", _NOT_APPLICABLE)
 
         self._label_fields["FILE_NAME"] = f'"{product.name}"'
         self._label_fields["INTERCHANGE_FORMAT"] = interchange_format
@@ -87,7 +90,8 @@ class SpiceKernelPDS3Label(PDS3Label):
 
         if ("PLATFORM_OR_MOUNTING_NAME" in self._label_fields
             and '"' in self._label_fields["PLATFORM_OR_MOUNTING_NAME"]
-                and self._label_fields["PLATFORM_OR_MOUNTING_NAME"] != '"N/A"'):
+                and self._label_fields["PLATFORM_OR_MOUNTING_NAME"]
+                != _NOT_APPLICABLE):
             self._label_fields["PLATFORM_OR_MOUNTING_NAME"] = self._label_fields[
                 "PLATFORM_OR_MOUNTING_NAME"].split('"')[1]
 
@@ -117,7 +121,7 @@ class SpiceKernelPDS3Label(PDS3Label):
         elif product.type.upper() == "IK":
             naif_instrument_id = product.ik_kernel_ids()
         else:
-            naif_instrument_id = '"N/A"'
+            naif_instrument_id = _NOT_APPLICABLE
 
         self._label_fields["NAIF_INSTRUMENT_ID"] = format_multiple_values(naif_instrument_id)
 
