@@ -3,6 +3,7 @@
 import logging
 import os
 from pathlib import Path
+from typing import Optional
 
 from .product_inventory import InventoryProduct
 from .product_pds4 import PDS4Product
@@ -10,62 +11,60 @@ from ...utils import add_carriage_return
 from ...utils import find_latest_versioned_file
 
 
+def find_previous_inventory(
+        setup, collection_name: str) -> tuple[Optional[Path], int]:
+    """Find the previous inventory of a collection and the next version.
+
+    Only an increment has a previous inventory. It is searched for in the
+    bundle directory (earlier increments) and in the staging directory (the
+    increment being built), and the new version is the one after the latest.
+
+    :param setup:           NPB execution setup object
+    :param collection_name: Name of the collection the inventory belongs to
+    :return: The previous inventory file, or None if there isn't a usable
+             one, and the version of the inventory to generate.
+    """
+    if not setup.increment:
+        logging.warning('-- Default to version %d.', 1)
+        logging.warning(
+            '-- Make sure this is the first release of the archive.')
+        return None, 1
+
+    inventory_dirs = [
+        Path(setup.bundle_directory)
+        / f"{setup.mission_acronym}_spice"
+        / collection_name,
+
+        Path(setup.staging_directory) / collection_name,
+    ]
+    latest_file, latest_version = find_latest_versioned_file(
+        inventory_dirs, f"collection_{collection_name}_inventory_v*.csv"
+    )
+
+    # latest_version is None either when no file matched, or when
+    # a file matched but its name didn't parse as expected. Either way, start
+    # over at version 1 rather than guessing one from a partial match.
+    if latest_version is None:
+        logging.warning('-- Previous inventory file not found.')
+        logging.warning('-- Default to version %d.', 1)
+        logging.warning('-- The version of this file might be incorrect.')
+        return None, 1
+
+    version = latest_version + 1
+    logging.info('-- Previous inventory file is: %s', latest_file)
+    logging.info('-- Generate version %d.', version)
+    return latest_file, version
+
+
 class InventoryPDS4Product(InventoryProduct, PDS4Product):
     """Collection inventory product of a PDS4 bundle (a CSV file)."""
 
     def _set_location(self) -> None:
         """Set the version, path, name, LID and VID of the PDS4 inventory."""
-
-        #
-        # Determine the inventory version
-        #
-        if self.setup.increment:
-            # Search both the bundle directory (previous increments) and the
-            # staging directory (current, in-progress increment) for the
-            # latest inventory file already written.
-            inventory_dirs = [
-                Path(self.setup.bundle_directory)
-                / f"{self.setup.mission_acronym}_spice"
-                / self.collection.name,
-
-                Path(self.setup.staging_directory) / self.collection.name,
-            ]
-            latest_file, latest_version = find_latest_versioned_file(
-                inventory_dirs,
-                f"collection_{self.collection.name}_inventory_v*.csv"
-            )
-
-            # latest_version is None either when no file matched, or when
-            # a file matched but its name didn't parse as expected.
-            if latest_version is not None:
-
-                #
-                # We store the previous version to use it to validate the
-                # generated one.
-                #
-                self.path_current = latest_file
-                self.version = latest_version + 1
-
-                logging.info('-- Previous inventory file is: %s', latest_file)
-                logging.info('-- Generate version %d.', self.version)
-
-            else:
-                # No usable previous inventory file: start over at v1 rather
-                # than guessing a version from a partial match.
-                self.version = 1
-                self.path_current = ""
-
-                logging.warning('-- Previous inventory file not found.')
-                logging.warning('-- Default to version %d.', self.version)
-                logging.warning('-- The version of this file might be incorrect.')
-
-        else:
-            self.version = 1
-            self.path_current = ""
-
-            logging.warning('-- Default to version %d.', self.version)
-            logging.warning(
-                '-- Make sure this is the first release of the archive.')
+        previous_inventory, self.version = find_previous_inventory(
+            self.setup, self.collection.name)
+        self.path_current = (
+            previous_inventory if previous_inventory is not None else "")
 
         self.name = (
             f"collection_{self.collection.name}_inventory_v{self.version:03}.csv"
