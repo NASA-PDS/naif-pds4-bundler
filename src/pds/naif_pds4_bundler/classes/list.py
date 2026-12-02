@@ -770,9 +770,17 @@ class KernelList:
         with open(template, "r", encoding='utf-8') as o:
             template_lines = o.readlines()
 
+        # TODO: BUG; 'N/A' means there are no options (write_list writes it
+        #       for orbnum entries and _check_pds3_options skips it), but
+        #       it is looked up in the template like any other one, so a
+        #       PDS3 complete list with an orbnum file raises
+        #       "N/A not in template."
         for option in options:
             present = False
             for line in template_lines:
+                # TODO: BUG; the option is searched as a substring, so a
+                #       longer tag of the template (--SPKX) satisfies a
+                #       shorter option (SPK).
                 if "--" + option in line:
                     present = True
             if present:
