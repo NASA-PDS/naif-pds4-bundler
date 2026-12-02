@@ -59,8 +59,13 @@ def find_previous_inventory(
 class InventoryPDS4Product(InventoryProduct, PDS4Product):
     """Collection inventory product of a PDS4 bundle (a CSV file)."""
 
-    def _set_location(self) -> None:
-        """Set the version, path, name, LID and VID of the PDS4 inventory."""
+    def _set_identity(self) -> None:
+        """Set the identity of the PDS4 inventory.
+
+        The version and the previous inventory come from
+        find_previous_inventory(). The name, path, LID and VID are built
+        from that version.
+        """
         previous_inventory, self.version = find_previous_inventory(
             self.setup, self.collection.name)
         self.path_current = (
