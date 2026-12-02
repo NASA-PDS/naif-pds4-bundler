@@ -27,14 +27,23 @@ class SpiceKernelPDS3Label(PDS3Label):
         self._template = self._resolve_template(
             "template_product_spice_kernel.lbl")
 
+        # A kernel is binary when its extension starts with 'b'.
+        extension = product.name.split(".")[-1]
+        if extension[0].lower() == "b":
+            interchange_format, record_type, record_bytes = (
+                "BINARY", "FIXED_LENGTH", "1024")
+        else:
+            interchange_format, record_type, record_bytes = (
+                "ASCII", "STREAM", '"N/A"')
+
         self._label_fields["FILE_NAME"] = f'"{product.name}"'
-        self._label_fields["INTERCHANGE_FORMAT"] = product.file_format
+        self._label_fields["INTERCHANGE_FORMAT"] = interchange_format
         self._label_fields["START_TIME"] = product.start_time.split("Z")[0]
         self._label_fields["STOP_TIME"] = product.stop_time.split("Z")[0]
         self._label_fields["KERNEL_TYPE_ID"] = product.type.upper()
         self._label_fields["KERNEL_TYPE"] = type_to_pds3_type(product.type.upper())
-        self._label_fields["RECORD_TYPE"] = product.record_type
-        self._label_fields["RECORD_BYTES"] = product.record_bytes
+        self._label_fields["RECORD_TYPE"] = record_type
+        self._label_fields["RECORD_BYTES"] = record_bytes
         self._label_fields["SPICE_KERNEL_DESCRIPTION"] = self.format_description(product.description)
 
         self.set_kernel_ids(product)
