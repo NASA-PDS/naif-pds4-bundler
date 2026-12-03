@@ -432,26 +432,40 @@ class SpiceKernelsCollection(Collection):
     def validate(self) -> None:
         """Validate the SPICE Kernels collection.
 
-        The SPICE Kernels collection validation performs the following checks:
+        Check that every product in the kernel list is staged and that every
+        product in the collection is labeled. Then, if the collection has
+        products, log the key fields of their labels for visual inspection.
 
-           * check that all the kernels from the kernel list are present
-           * check that all the kernels have been labeled
-           * display the key elements of the labels for the user to do a visual
-             inspection. The key elements are: ``logical_identifier``, ``version_id``,
-             ``title``, ``description``, ``start_date_time``, ``stop_date_time``,
-             ``file_name``, ``file_size``, ``md5_checksum``, ``object_length``,
-             ``kernel_type``, and ``encoding_type``.
+        :raises NPBError: If a listed product is not staged or, in PDS4, if a
+                          product is not labeled.
         """
+        self._check_listed_products_present()
+
+        self._check_products_labeled()
+
         #
-        # Check that all the kernels from the list are present
+        # Exit the method if no products are present in collection
         #
+        if not self.product:
+            return
+
+        self._log_label_fields()
+
+    def _check_listed_products_present(self) -> None:
+        """Check that every product in the kernel list is staged.
+
+        A product can be staged as a kernel, an ORBNUM file or a meta-kernel.
+
+        :raises NPBError: If any listed product is not staged, after logging
+                          all the missing ones.
+        """
         logging.info("-- Checking that all the kernels from list are present...")
 
         # Staging folder of each kind of product for the PDS version. Each one
         # starts and ends with a separator, so it can sit between the staging
         # directory and the product name. Orbnum files and meta-kernels are one
         # level deeper, in "orbnum" and "mk"; for the kernels, the type folder
-        # is added in the checks below.
+        # is added in the check below.
         pds_version = self.setup.pds_version
         ker_dir = os.sep + archive_subdirectory("kernel", pds_version) + os.sep
         orbnum_dir = (
@@ -462,13 +476,6 @@ class SpiceKernelsCollection(Collection):
             os.sep + archive_subdirectory("mk", pds_version)
             + os.sep + "mk" + os.sep
         )
-
-        # PDS3 labels have the .lbl extension and PDS4 labels the .xml one.
-        if pds_version == "3":
-            lbl_ext = ".lbl"
-
-        else:
-            lbl_ext = ".xml"
 
         non_present_products = []
         for product in self.list.kernel_list:
@@ -500,9 +507,28 @@ class SpiceKernelsCollection(Collection):
             logging.info("   OK")
         logging.info("")
 
-        #
-        # Check that all the kernels have been labeled.
-        #
+    def _check_products_labeled(self) -> None:
+        """Check that every product in the collection is staged with its label.
+
+        PDS3 meta-kernels are left out, since they have no label. In PDS3 the
+        unlabeled products are only logged.
+
+        :raises NPBError: In PDS4, if any product lacks its file or its label,
+                          after logging all of them.
+        """
+        # Staging folder of the kernels for the PDS version. It starts and ends
+        # with a separator, so it can sit between the staging directory and the
+        # kernel type folder.
+        pds_version = self.setup.pds_version
+        ker_dir = os.sep + archive_subdirectory("kernel", pds_version) + os.sep
+
+        # PDS3 labels have the .lbl extension and PDS4 labels the .xml one.
+        if pds_version == "3":
+            lbl_ext = ".lbl"
+
+        else:
+            lbl_ext = ".xml"
+
         logging.info("-- Checking that all the kernels have been labeled...")
 
         non_labeled_products = []
@@ -544,18 +570,16 @@ class SpiceKernelsCollection(Collection):
         else:
             logging.info("   OK")
 
-        #
-        # Exit the method if no products are present in collection
-        #
-        if not self.product:
-            return
+    def _log_label_fields(self) -> None:
+        """Log the key fields of every product label for visual inspection.
 
-        #
-        # Display the key elements of the labels for the user to do a visual
-        # check. The key elements are: logical_identifier, version_id, title,
-        # description, start_date_time, stop_date_time, file_name, file_size,
-        # md5_checksum, object_length, kernel_type, and encoding_type.
-        #
+        The label lines are grouped by field. In PDS4 the fields are
+        ``logical_identifier``, ``version_id``, ``title``, ``description``,
+        ``start_date_time``, ``stop_date_time``, ``file_name``, ``file_size``,
+        ``md5_checksum``, ``object_length``, ``kernel_type`` and
+        ``encoding_type``. In PDS3 they are ``RECORD_TYPE``, ``RECORD_BYTES``,
+        ``SPICE_KERNEL`` and ``DESCRIPTION``.
+        """
         if self.setup.pds_version == "4":
             elements = [
                 "logical_identifier",
@@ -581,7 +605,7 @@ class SpiceKernelsCollection(Collection):
 
         elements_dict = dict.fromkeys(elements)
 
-        #TODO: Possible bug: when executed in PDS3 mode, self.product may have (?)
+        # TODO: Possible bug: when executed in PDS3 mode, self.product may have (?)
         #      a metakernel. In PDS3, metakernels are not labeled, but this loop
         #      will attempt to open the label for reading, causing a
         #      FileNotFoundError exception.
