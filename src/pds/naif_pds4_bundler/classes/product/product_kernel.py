@@ -35,33 +35,11 @@ class SpiceKernelProduct(Product):
         self.collection = collection
         self.name = name
 
-        extension = name.split(".")[-1]
         self.type = extension_to_type(self.name)
 
         if setup.pds_version == "4":
-            #
-            # Determine if it is a binary or a text kernel.
-            #
-            if extension[0].lower() == "b":
-                self.file_format = "Binary"
-            else:
-                self.file_format = "Character"
-
             self.lid = self.product_lid()
             self.vid = self.product_vid()
-
-        else:
-            #
-            # Determine if it is a binary or a text kernel.
-            #
-            if extension[0].lower() == "b":
-                self.file_format = "BINARY"
-                self.record_type = "FIXED_LENGTH"
-                self.record_bytes = "1024"
-            else:
-                self.file_format = "ASCII"
-                self.record_type = "STREAM"
-                self.record_bytes = '"N/A"'
 
         # The kernel subdirectory depends on the PDS version (data or
         # spice_kernels).
@@ -367,8 +345,9 @@ class SpiceKernelProduct(Product):
         """Embed the PDS3 label of this product into the kernel itself.
 
         The label file at ``self.label.name`` must already exist; this
-        method only reads it. Text kernels (``STREAM`` records) get it after
-        the architecture line, binary kernels get it in the DAF comment area.
+        method only reads it. Binary kernels (extension starting with
+        ``b``) get it in the DAF comment area, text kernels after the
+        architecture line.
 
         :raises NPBInternalError: if the label file does not exist.
         """
@@ -380,10 +359,10 @@ class SpiceKernelProduct(Product):
                 f'{self.label.name} does not exist.'
             )
 
-        if self.record_type == "STREAM":
-            self._insert_text_label()
-        else:
+        if self.name.split(".")[-1][0].lower() == "b":
             self._insert_binary_label()
+        else:
+            self._insert_text_label()
 
         logging.info("")
 

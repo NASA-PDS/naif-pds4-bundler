@@ -2,6 +2,7 @@
 import logging
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock, mock_open, patch
 
@@ -162,37 +163,8 @@ def build_product(
 # SpiceKernelProduct.__init__
 # ===========================================================================
 
-# Binary kernels are the extensions that start with "b"; the PDS3 and PDS4
-# labels describe them differently.
-FILE_FORMATS = {
-    "4": {
-        "binary": {"file_format": "Binary"},
-        "text": {"file_format": "Character"},
-    },
-    "3": {
-        "binary": {"file_format": "BINARY", "record_type": "FIXED_LENGTH",
-                   "record_bytes": "1024"},
-        "text": {"file_format": "ASCII", "record_type": "STREAM",
-                 "record_bytes": '"N/A"'},
-    },
-}
-
-
 class TestSpiceKernelProductInit:
     """Tests for SpiceKernelProduct.__init__, product_lid, and product_vid."""
-
-    def test_pds4_binary_kernel_sets_binary_file_format(
-            self, tmp_env, fake_product_init):
-        product, _, _ = build_product(
-            tmp_env, fake_product_init, name="test.bsp", pds_version="4")
-        assert product.file_format == "Binary"
-
-    def test_pds4_text_kernel_sets_character_file_format(
-            self, tmp_env, fake_product_init):
-        product, _, _ = build_product(
-            tmp_env, fake_product_init, name="test.tls", pds_version="4")
-        # extension_to_type is mocked; just verify Character branch
-        assert product.file_format == "Character"
 
     def test_pds4_lid_format(self, tmp_env, fake_product_init):
         product, setup, _ = build_product(
@@ -228,27 +200,16 @@ class TestSpiceKernelProductInit:
 
         assert product.collection_path == str(Path(f"{tmp_env['staging']}/spice_kernels/"))
 
-    def test_pds3_binary_kernel_sets_binary_file_format(
-            self, tmp_env, fake_product_init):
+    def test_pds3_collection_path_uses_data_dir(
+            self, tmp_env: dict, fake_product_init) -> None:
+        """A PDS3 kernel is staged in the 'data' subdirectory."""
+        # Build a PDS3 kernel product through the real constructor.
         product, _, _ = build_product(
             tmp_env, fake_product_init, name="test.bsp", pds_version="3")
-        assert product.file_format == "BINARY"
-        assert product.record_type == "FIXED_LENGTH"
-        assert product.record_bytes == "1024"
 
-        assert product.collection_path == str(Path(f"{tmp_env['staging']}/data/"))
-        assert product.maklabel_options == ['MAKLABEL_OPT']
-
-    def test_pds3_text_kernel_sets_ascii_file_format(
-            self, tmp_env, fake_product_init):
-        product, _, _ = build_product(
-            tmp_env, fake_product_init, name="test.tls", pds_version="3")
-        assert product.file_format == "ASCII"
-        assert product.record_type == "STREAM"
-        assert product.record_bytes == '"N/A"'
-
-        assert product.collection_path == str(Path(f"{tmp_env['staging']}/data/"))
-        assert product.maklabel_options == ['MAKLABEL_OPT']
+        # The collection path ends in 'data' inside the staging directory.
+        expected = str(Path(f"{tmp_env['staging']}/data/"))
+        assert product.collection_path == expected
 
     def test_kernel_already_in_staging_sets_new_product_true(
             self, tmp_env, fake_product_init):
@@ -375,35 +336,56 @@ class TestSpiceKernelProductInit:
         assert not hasattr(product, "maklabel_options")
 
     @pytest.mark.parametrize("pds_version", ["4", "3"])
-    @pytest.mark.parametrize("extension, kernel_type, kind", [
-        ("ti", "ik", "text"),
-        ("tf", "fk", "text"),
-        ("tm", "mk", "text"),
-        ("tsc", "sclk", "text"),
-        ("tls", "lsk", "text"),
-        ("tpc", "pck", "text"),
-        ("ten", "ek", "text"),
-        ("orb", "orb", "text"),
-        ("nrb", "orb", "text"),
-        ("bc", "ck", "binary"),
-        ("bsp", "spk", "binary"),
-        ("bpc", "pck", "binary"),
-        ("bes", "ek", "binary"),
-        ("bdb", "ek", "binary"),
-        ("bpe", "ek", "binary"),
-        ("bep", "ek", "binary"),
-        ("bds", "dsk", "binary"),
+    @pytest.mark.parametrize("extension, kernel_type", [
+        ("ti", "ik"),
+        ("tf", "fk"),
+        ("tm", "mk"),
+        ("tsc", "sclk"),
+        ("tls", "lsk"),
+        ("tpc", "pck"),
+        ("ten", "ek"),
+        ("orb", "orb"),
+        ("nrb", "orb"),
+        ("bc", "ck"),
+        ("bsp", "spk"),
+        ("bpc", "pck"),
+        ("bes", "ek"),
+        ("bdb", "ek"),
+        ("bpe", "ek"),
+        ("bep", "ek"),
+        ("bds", "dsk"),
     ])
-    def test_type_and_file_format_for_each_kernel_extension(
-            self, tmp_env, fake_product_init, pds_version, extension,
-            kernel_type, kind):
+    def test_type_is_derived_for_each_kernel_extension(
+            self, tmp_env: dict, fake_product_init, pds_version: str,
+            extension: str, kernel_type: str) -> None:
+        """The kernel type comes from the extension, in PDS3 and PDS4."""
+        # Build the product with the real 'extension_to_type', not the mock
+        # that always answers 'spk'.
         product, _, _ = build_product(
             tmp_env, fake_product_init, name=f"test.{extension}",
             pds_version=pds_version, type_side_effect=extension_to_type)
 
-        expected = FILE_FORMATS[pds_version][kind]
+        # The type is the one that belongs to the extension.
         assert product.type == kernel_type
-        assert {attr: getattr(product, attr) for attr in expected} == expected
+
+    @pytest.mark.parametrize("pds_version", ["4", "3"])
+    @pytest.mark.parametrize("attribute", [
+        "file_format", "record_type", "record_bytes"])
+    def test_label_fields_are_not_kept_on_the_product(
+            self, tmp_env: dict, fake_product_init, pds_version: str,
+            attribute: str) -> None:
+        """The product does not carry what the kernel labels derive.
+
+        The interchange format, record type and record bytes are worked out
+        by the labels, so none of them is set on the product in PDS3 or PDS4.
+        """
+        # Build a binary kernel product, the one that used to set them all.
+        product, _, _ = build_product(
+            tmp_env, fake_product_init, name="test.bsp",
+            pds_version=pds_version)
+
+        # None of the three names exists on it.
+        assert not hasattr(product, attribute)
 
 
 # ===========================================================================
@@ -771,7 +753,6 @@ def bare_product():
     product = SpiceKernelProduct.__new__(SpiceKernelProduct)
     product.name = "fake_kernel.bsp"
     product.path = "/fake/fake_kernel.bsp"
-    product.record_type = "FIXED_LENGTH"
     product.label = MagicMock()
     product.label.name = "/fake/label.lbl"
     return product
@@ -791,23 +772,35 @@ def _open_factory(kernel_data=KERNEL_CONTENT, label_data=LABEL_CONTENT, written=
 class TestSpiceKernelProductInsertLabel:
     """Tests for SpiceKernelProduct.insert_label (the dispatcher)."""
 
-    @pytest.mark.parametrize("record_type, called, not_called", [
-        ("STREAM", "_insert_text_label", "_insert_binary_label"),
-        ("FIXED_LENGTH", "_insert_binary_label", "_insert_text_label"),
+    @pytest.mark.parametrize("name, expected_calls", [
+        ("fake_kernel.bsp", (0, 1)),
+        ("fake_kernel.bds", (0, 1)),
+        ("fake_kernel.ten", (1, 0)),
+        ("fake_kernel.tls", (1, 0)),
     ])
-    def test_dispatches_on_record_type(self, bare_product, tmp_path, record_type, called, not_called):
-        """STREAM kernels get a text insert, everything else a binary one."""
-        bare_product.record_type = record_type
+    def test_dispatches_on_extension(
+            self, bare_product: SpiceKernelProduct, tmp_path: Path,
+            name: str, expected_calls: tuple) -> None:
+        """The extension picks the insertion: 'b' is binary, the rest text.
+
+        A DAS kernel ('.bds') goes to the binary insertion and a text EK
+        ('.ten') to the text one. The expected calls are the number of text
+        and binary insertions, in that order.
+        """
+        # The product only has a name and a label file, nothing that says
+        # what kind of kernel it is besides the extension.
+        bare_product.name = name
         bare_product.label.name = str(tmp_path / "label.lbl")
         (tmp_path / "label.lbl").write_text(LABEL_CONTENT)
 
-        with patch.object(SpiceKernelProduct, "_insert_text_label") as mock_text, \
-             patch.object(SpiceKernelProduct, "_insert_binary_label") as mock_bin:
+        # Replace both insertions with mocks so only the choice is observed.
+        with patch.object(SpiceKernelProduct, "_insert_text_label") as text, \
+             patch.object(SpiceKernelProduct, "_insert_binary_label") as binary:
             bare_product.insert_label()
 
-        mocks = {"_insert_text_label": mock_text, "_insert_binary_label": mock_bin}
-        mocks[called].assert_called_once_with()
-        mocks[not_called].assert_not_called()
+        # Exactly one of the two insertions ran, and it was the expected one.
+        actual_calls = (text.call_count, binary.call_count)
+        assert actual_calls == expected_calls
 
     def test_logs_trailing_blank_line(self, bare_product, tmp_path, caplog):
         """The blank log line that used to close the label's __init__ now
@@ -821,26 +814,83 @@ class TestSpiceKernelProductInsertLabel:
 
         assert caplog.messages == [""]
 
-    @pytest.mark.parametrize("record_type", ["STREAM", "FIXED_LENGTH"])
+    @pytest.mark.parametrize(
+        "kernel_name", ["fake_kernel.ten", "fake_kernel.bsp"])
     @pytest.mark.parametrize("label_name", ["missing.lbl", "a_directory"])
     def test_raises_when_label_is_not_a_file(
-            self, bare_product, spiceypy_mock, tmp_path, record_type, label_name):
+            self, bare_product, spiceypy_mock, tmp_path, kernel_name,
+            label_name):
         """No label file at label.name is a pipeline-ordering bug: fail
         clearly, before the kernel is opened, for both kernel flavours."""
         (tmp_path / "a_directory").mkdir()
-        kernel = tmp_path / "fake_kernel.bsp"
+        kernel = tmp_path / kernel_name
         kernel.write_text(KERNEL_CONTENT)
+        bare_product.name = kernel_name
         bare_product.path = str(kernel)
-        bare_product.record_type = record_type
         bare_product.label.name = str(tmp_path / label_name)
 
         with pytest.raises(NPBInternalError, match=re.escape(label_name)) as excinfo:
             bare_product.insert_label()
 
-        assert "fake_kernel.bsp" in str(excinfo.value)
+        assert kernel_name in str(excinfo.value)
         assert "does not exist" in str(excinfo.value)
         assert kernel.read_text() == KERNEL_CONTENT
         spiceypy_mock.dafopw.assert_not_called()
+
+
+class TestInsertLabelRouting:
+    """Tests for the insertion each extension takes in insert_label.
+
+    The product is built through the constructor, the way the pipeline
+    builds it, so the routing is checked end to end.
+    """
+
+    @pytest.mark.parametrize("extension, expected_calls", [
+        ("bc", (0, 1)),
+        ("bsp", (0, 1)),
+        ("bpc", (0, 1)),
+        ("bes", (0, 1)),
+        ("bdb", (0, 1)),
+        ("bpe", (0, 1)),
+        ("bep", (0, 1)),
+        ("bds", (0, 1)),
+        ("BSP", (0, 1)),
+        ("ti", (1, 0)),
+        ("tf", (1, 0)),
+        ("tsc", (1, 0)),
+        ("tls", (1, 0)),
+        ("tpc", (1, 0)),
+        ("ten", (1, 0)),
+        ("orb", (1, 0)),
+        ("nrb", (1, 0)),
+    ])
+    def test_pds3_kernel_takes_the_insertion_of_its_extension(
+            self, tmp_env: dict, fake_product_init: Callable[..., None],
+            extension: str, expected_calls: tuple) -> None:
+        """A PDS3 kernel is inserted once, by the text or the binary method.
+
+        Extensions starting with 'b', in upper or lower case, take the binary
+        insertion and every other one the text insertion. The expected calls
+        are the number of text and binary insertions, in that order.
+        """
+        # Build the product through the constructor and give it a label file
+        # on disk, which insert_label() checks before it inserts anything.
+        product, _, _ = build_product(
+            tmp_env, fake_product_init, name=f"test.{extension}",
+            pds_version="3", type_side_effect=extension_to_type)
+        label = Path(tmp_env["tmp_path"]) / "label.lbl"
+        label.write_text(LABEL_CONTENT)
+        product.label = MagicMock()
+        product.label.name = str(label)
+
+        # Replace both insertions with mocks so only the choice is observed.
+        with patch.object(SpiceKernelProduct, "_insert_text_label") as text, \
+             patch.object(SpiceKernelProduct, "_insert_binary_label") as binary:
+            product.insert_label()
+
+        # Exactly one of the two insertions ran, and it was the expected one.
+        actual_calls = (text.call_count, binary.call_count)
+        assert actual_calls == expected_calls
 
 
 class TestSpiceKernelProductInsertTextLabel:
