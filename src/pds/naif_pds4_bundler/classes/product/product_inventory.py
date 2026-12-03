@@ -25,12 +25,11 @@ class InventoryProduct(Product):
         self.rows = 0
         self.row_bytes = 0
 
-        # Previous inventory file, empty when there is none. It is set
-        # before _set_location() because that is where PDS4 looks for it,
-        # and write_product() reads it through compare().
+        # Previous inventory file, empty when there is none. PDS3 never
+        # sets it, and PDS4 replaces it in _set_identity() when it finds one.
         self.path_current = ""
 
-        self._set_location()
+        self._set_identity()
 
         self.write_product()
 
@@ -41,8 +40,16 @@ class InventoryProduct(Product):
         # labeling to the pipeline, dsindex copying to its own method,
         # generate_dsindex_files(), also called from the pipeline.
 
-    def _set_location(self) -> None:
-        """Set the path and name of the inventory file."""
+    def _set_identity(self) -> None:
+        """Set the attributes that identify the inventory file.
+
+        It runs before the file is written, so it has to set the name and
+        the path, which write_product(), validate() and compare() all read.
+        A version-specific class can set more, as the PDS4 one does with the
+        version, the LID, the VID and the previous inventory. It only
+        assembles those values: it must not write, validate or compare the
+        file.
+        """
         raise NotImplementedError
 
     def write_product(self) -> None:
