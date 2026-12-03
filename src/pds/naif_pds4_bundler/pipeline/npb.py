@@ -310,11 +310,12 @@ def run_pipeline(args: PipelineArgs) -> None:
                     _write_label(run_state, kernel_product, SpiceKernelPDS4Label)
 
                 else:
-                    # The blank line is left to insert_label(), which logs
-                    # its own after its messages.
+                    # The blank line goes after the messages of the label
+                    # insertion instead of right after the label's.
                     _write_label(run_state, kernel_product, SpiceKernelPDS3Label,
                                  trailing_blank_line=False)
                     kernel_product.insert_label()
+                    logging.info("")
 
                 spice_kernels_collection.add(kernel_product)
 

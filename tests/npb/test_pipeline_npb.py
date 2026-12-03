@@ -789,13 +789,15 @@ class TestPhase6StagingBundleAndCollections:
 
     def test_kernel_product_labeled_with_pds3_label(self, mocks):
         """A PDS3 kernel gets a PDS3 label, written without a blank line
-        after it, and the label is then inserted in the kernel."""
+        after it, and the label is then inserted in the kernel, with the
+        blank line logged after the insertion."""
         # Same setup as above, but switched to PDS3.
         mocks.Setup.return_value.pds_version = '3'
         mocks.ReleasePlan.return_value.kernel_list = ['maven_2024.bsp']
 
-        # Both calls append to one list so their relative order is checked,
-        # not just that each happened.
+        # The label write, the label insertion and the messages the pipeline
+        # module logs all append to one list, so their relative order is
+        # checked, not just that each happened.
         calls = []
         mocks.SpiceKernelPDS3Label.return_value.write_label.side_effect = (
             lambda: calls.append('write_label')
@@ -805,7 +807,10 @@ class TestPhase6StagingBundleAndCollections:
         )
 
         with patch('pds.naif_pds4_bundler.pipeline.npb._write_label',
-                   wraps=_write_label) as write_label_spy:
+                   wraps=_write_label) as write_label_spy, \
+             patch('pds.naif_pds4_bundler.pipeline.npb.logging') as npb_logging:
+            npb_logging.info.side_effect = (
+                lambda message, *args: calls.append(message))
             run_pipeline(_args())
         kernel_product = mocks.SpiceKernelProduct.return_value
 
@@ -814,9 +819,12 @@ class TestPhase6StagingBundleAndCollections:
 
         assert kernel_product.label is mocks.SpiceKernelPDS3Label.return_value
 
-        # npb.py writes the label, then embeds it in the kernel. The order
-        # matters because insert_label() reads the file write_label() creates.
-        assert calls == ['write_label', 'insert_label']
+        # npb.py writes the label, then embeds it in the kernel, and only then
+        # logs the blank line. The label has to be written first because
+        # insert_label() reads the file write_label() creates.
+        first = calls.index('write_label')
+        assert calls[first:first + 4] == [
+            'write_label', '-- Created %s', 'insert_label', '']
 
         # The blank line after the label is turned off
         write_label_spy.assert_any_call(ANY, kernel_product,
