@@ -702,10 +702,11 @@ class TestBundleFilesInStaging:
         bundle.collections = []
         bundle.files_in_staging()
         expected = [
-            f'{Path("p/staging")}/../dsindex.tab',
-            f'{Path("p/staging")}/../dsindex.lbl']
+            str(Path("p") / "staging" / ".." / "dsindex.tab"),
+            str(Path("p") / "staging" / ".." / "dsindex.lbl")]
         files = [f.replace(str(tmp_path), 'p') for f in bundle._new_files]
         assert expected == files
+        assert all(isinstance(file, str) for file in bundle._new_files)
 
     def test_readme_new_product_added_when_present(self, tmp_path):
         """A new readme product is appended when ``_readme.new_product`` is True."""

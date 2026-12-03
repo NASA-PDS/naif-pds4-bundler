@@ -156,9 +156,6 @@ def base_helpers(tmp_path: Path) -> SimpleNamespace:
         setup.working_directory = str(tmp_path / 'work')
         setup.bundle_directory = str(tmp_path / 'bundle')
 
-        # Disable unrelated diff/compare behaviour during label generation.
-        setup.args.diff = False
-
         # PDS4 XML metadata that may be consumed by PDSLabel or rendering.
         setup.xml_model = 'https://pds.nasa.gov/pds4/pds/v1/PDS4_PDS_1F00.sch'
         setup.schema_location = (
@@ -175,11 +172,6 @@ def base_helpers(tmp_path: Path) -> SimpleNamespace:
 
         # XML indentation configuration expected by the inherited writer.
         setup.xml_tab = 1
-
-        # Simulate CLI flags used by the writer without invoking the parser.
-        setup.args = MagicMock()
-        setup.args.silent = True
-        setup.args.verbose = False
 
         return setup
 
@@ -311,9 +303,6 @@ def label_test_helpers() -> SimpleNamespace:
         setup.staging_directory = "/staging"
         setup.working_directory = "/work"
         setup.bundle_directory = "/bundle"
-        setup.args.diff = False
-        setup.args.silent = False
-        setup.args.verbose = False
 
         # Ensure secondary_* attributes are NOT present by default
         del setup.secondary_missions

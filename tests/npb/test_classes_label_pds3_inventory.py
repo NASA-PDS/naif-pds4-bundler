@@ -48,9 +48,6 @@ def _make_setup(tmp_path: Path) -> MagicMock:
     setup.staging_directory = str(tmp_path / "staging")
     setup.working_directory = str(tmp_path / "work")
     setup.eol_pds3 = "\r\n"
-    setup.args.diff = False
-    setup.args.silent = True
-    setup.args.verbose = False
 
     return setup
 
@@ -432,11 +429,6 @@ class TestInventoryPDS3LabelIntegration:
         """Pins _context_from_product to PDSLabel's inherited default: this
         class does not override it, so it must stay False."""
         assert InventoryPDS3Label._context_from_product is False
-
-    def test_trailing_blank_log_attribute_is_true(self):
-        """Pins _trailing_blank_log to PDSLabel's inherited default: this
-        class does not override it, so it must stay True."""
-        assert InventoryPDS3Label._trailing_blank_log is True
 
     # ------------------------------------------------------------------
     # Fixtures

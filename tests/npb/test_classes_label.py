@@ -2,10 +2,11 @@
 Tests for PDSLabel class.
 """
 
+import logging
 import os
 from pathlib import Path
 from typing import cast, Type
-from unittest.mock import call, mock_open
+from unittest.mock import mock_open
 
 import pytest
 
@@ -319,12 +320,9 @@ class TestPDSLabelWriteLabel:
             label_name_has_ext=False,
             is_checksum=False,
             has_inventory=False,
-            diff=False,
-            is_pds3_kernel=False,
         ):
             setup = (label_test_helpers.make_setup_pds4() if pds_version == "4"
                     else _make_setup_pds3(label_test_helpers))
-            setup.args.diff = diff
             setup.pds_version = pds_version
 
             product = label_test_helpers.make_product()
@@ -339,11 +337,7 @@ class TestPDSLabelWriteLabel:
                 product.path = "/staging/test_kernel.bc"
                 product.extension = "bc"
 
-            # is_pds3_kernel only matters for write_label's unrelated
-            # "suppress trailing log line" check, via the real
-            # _trailing_blank_log attribute (not a class-name match).
-            namespace = {"_trailing_blank_log": False} if is_pds3_kernel else {}
-            cls = cast(Type[PDSLabel], type("Label", (PDSLabel,), namespace))
+            cls = cast(Type[PDSLabel], type("Label", (PDSLabel,), {}))
             label = object.__new__(cls)
             # __init__ never runs, so write_label() needs this set by hand.
             label._label_fields = {}
@@ -519,44 +513,28 @@ class TestPDSLabelWriteLabel:
         written = [c.args[0] for c in mock_file().write.call_args_list]
         assert written == [template_line + "\n"]
 
-    def test_diff_true_calls_compare(self, label_for, mocker):
-        label = label_for(diff=True)
-        mock_cmp = mocker.patch.object(label, "compare")
-        mocker.patch("builtins.open", mock_open(read_data=""))
-        mocker.patch(_PATCH_ADD_CR, side_effect=lambda line, eol: line + "\n")
-        mocker.patch.object(Path, "relative_to", return_value=Path("r"))
-        label.write_label()
-        mock_cmp.assert_called_once()
-
-    @pytest.mark.parametrize(
-        ["is_pds3_kernel", "expected_empty_calls"],
-        [(True, 0), (False, 1)],
-        ids=["trailing_blank_log-False-suppresses",
-             "trailing_blank_log-True-default-emits"],
-    )
-    def test_trailing_blank_log_gates_log_info(
-        self, label_for, mocker, is_pds3_kernel, expected_empty_calls
-    ):
-        """_trailing_blank_log (False for SpiceKernelPDS3Label, True by
-        default elsewhere) must gate the trailing logging.info('') call."""
-        label = label_for(is_pds3_kernel=is_pds3_kernel)
-        mock_log = mocker.patch("pds.naif_pds4_bundler.classes.label.label.logging.info")
-        mocker.patch("builtins.open", mock_open(read_data=""))
-        mocker.patch(_PATCH_ADD_CR, side_effect=lambda line, eol: line + "\n")
-        mocker.patch.object(Path, "relative_to", return_value=Path("r"))
-        label.write_label()
-        empty_calls = [c for c in mock_log.call_args_list if c == call("")]
-        assert len(empty_calls) == expected_empty_calls
-
-    def test_silent_mode_suppresses_print(self, label_for, mocker):
+    def test_write_label_only_writes_the_file(
+            self, label_for, mocker, caplog, capsys) -> None:
+        """write_label() writes the label and returns its path, and it logs,
+        prints and compares nothing, even on a run that asks for diffs and
+        prints its progress."""
+        # Build a label for a run with '--diff' that is neither silent nor
+        # verbose, and watch its comparison
         label = label_for()
-        label.setup.args.silent = True
-        mock_print = mocker.patch("builtins.print")
-        mocker.patch("builtins.open", mock_open(read_data=""))
-        mocker.patch(_PATCH_ADD_CR, side_effect=lambda line, eol: line + "\n")
-        mocker.patch.object(Path, "relative_to", return_value=Path("r"))
-        label.write_label()
-        mock_print.assert_not_called()
+        label.setup.args.diff = "log"
+        label.setup.args.silent = False
+        label.setup.args.verbose = False
+        mock_compare = mocker.patch.object(label, "compare")
+
+        # Write the label
+        with caplog.at_level(logging.DEBUG):
+            written_path = self._run_write(label, mocker)
+
+        # The path came back and nothing else happened
+        assert written_path == str(Path("rel/path"))
+        assert caplog.records == []
+        assert capsys.readouterr().out == ""
+        mock_compare.assert_not_called()
 
 
 # ===========================================================================
@@ -1068,22 +1046,15 @@ class TestPDSLabelCompareHelpers:
 
 
 # ===========================================================================
-# PDSLabel context/logging attribute defaults
+# PDSLabel context attribute default
 # ===========================================================================
-# Each leaf class's own override of these attributes is pinned in that
-# class's own test file instead of here.
+# Each leaf class's own override of this attribute is pinned in that class's
+# own test file instead of here.
 
 class TestPDSLabelContextAttributeDefaults:
-    """Pin the base PDSLabel defaults for _context_from_product/
-    _trailing_blank_log."""
+    """Pin the base PDSLabel default for _context_from_product."""
 
-    @pytest.mark.parametrize(
-        ["attr", "expected"],
-        [
-            ("_context_from_product", False),
-            ("_trailing_blank_log", True),
-        ],
-        ids=["context-default-False", "trailing-log-default-True"],
-    )
-    def test_default_attribute(self, attr, expected):
-        assert getattr(PDSLabel, attr) is expected
+    def test_context_from_product_defaults_to_false(self) -> None:
+        """A label takes its missions, observers and targets from the setup
+        unless its class says otherwise."""
+        assert PDSLabel._context_from_product is False
