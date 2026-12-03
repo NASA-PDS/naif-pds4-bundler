@@ -24,9 +24,6 @@ class PDSLabel:
     # of from setup.
     _context_from_product: bool = False
 
-    # Whether the pipeline logs a blank line after writing this label.
-    _trailing_blank_log: bool = True
-
     def __init__(self, product) -> None:
         """Constructor."""
 

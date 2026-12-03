@@ -31,7 +31,7 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
-from unittest.mock import DEFAULT, MagicMock, call, patch
+from unittest.mock import ANY, DEFAULT, MagicMock, call, patch
 
 import pytest
 
@@ -289,19 +289,18 @@ class TestWriteLabel:
     def write(self) -> Callable[..., MagicMock]:
         """Provide a function that runs _write_label with a mock label.
 
-        The function takes the run options and the blank line setting of the
-        label, and returns the label so tests can look at what was done with
-        it.
+        The function takes the run options, and any other keyword argument
+        is passed on to _write_label. It returns the label so tests can look
+        at what was done with it.
         """
         def _write(diff: str | None = None, silent: bool = False,
-                   verbose: bool = False,
-                   trailing_blank_log: bool = True) -> MagicMock:
+                   verbose: bool = False, **kwargs: bool) -> MagicMock:
             label = MagicMock()
             label.setup.args = SimpleNamespace(diff=diff, silent=silent,
                                                verbose=verbose)
-            label._trailing_blank_log = trailing_blank_log
             label.write_label.return_value = "spice_kernels/lsk/naif0012.xml"
-            _write_label(MagicMock(), MagicMock(), MagicMock(return_value=label))
+            _write_label(MagicMock(), MagicMock(), MagicMock(return_value=label),
+                         **kwargs)
             return label
 
         return _write
@@ -349,27 +348,55 @@ class TestWriteLabel:
         assert label.compare.called is compared
 
     @pytest.mark.parametrize(
-        ["trailing_blank_log", "expected_log"],
+        ["kwargs", "expected_log"],
         [
-            pytest.param(True,
+            pytest.param({},
                          ["-- Created spice_kernels/lsk/naif0012.xml", ""],
-                         id="blank-line"),
-            pytest.param(False,
+                         id="default"),
+            pytest.param({"trailing_blank_line": False},
                          ["-- Created spice_kernels/lsk/naif0012.xml"],
-                         id="no-blank-line"),
+                         id="turned-off"),
         ])
-    def test_blank_line_is_logged_unless_the_label_turns_it_off(
+    def test_blank_line_is_logged_unless_turned_off(
             self, write: Callable[..., MagicMock],
-            caplog: pytest.LogCaptureFixture, trailing_blank_log: bool,
+            caplog: pytest.LogCaptureFixture, kwargs: dict[str, bool],
             expected_log: list[str]) -> None:
         """A blank line is logged after the 'Created' record, unless the
-        label class turns it off."""
-        # Write a label whose class does or doesn't want the blank line
+        caller passes 'trailing_blank_line=False'."""
+        # Write a label with the default or with the blank line turned off
         with caplog.at_level(logging.INFO):
-            write(trailing_blank_log=trailing_blank_log)
+            write(**kwargs)
 
         # The blank line, when there is one, comes right after 'Created'
         assert caplog.messages == expected_log
+
+    def test_steps_run_in_order(self) -> None:
+        """The label is written, logged as created, compared, followed by the
+        blank line and registered, in that order."""
+        # Hang the label, the run state and the log of the pipeline module
+        # on one mock, so its call list keeps the order across all three
+        steps = MagicMock()
+        label = steps.label
+        label.setup.args = SimpleNamespace(diff="log", silent=True,
+                                           verbose=False)
+        label.write_label.return_value = "spice_kernels/lsk/naif0012.xml"
+
+        # Write the label of a run that asks for diffs
+        with patch("pds.naif_pds4_bundler.pipeline.npb.logging",
+                   steps.logging):
+            _write_label(steps.run_state, MagicMock(),
+                         MagicMock(return_value=label))
+
+        # Every step happened once, in this order
+        assert steps.mock_calls == [
+            call.label.write_label(),
+            call.logging.info("-- Created %s",
+                              "spice_kernels/lsk/naif0012.xml"),
+            call.label.compare(),
+            call.logging.info(""),
+            call.run_state.register_label_file(
+                "spice_kernels/lsk/naif0012.xml"),
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -735,10 +762,15 @@ class TestPhase6StagingBundleAndCollections:
         mocks.SpiceKernelProduct.assert_called_once()
 
     def test_kernel_product_labeled_with_pds4_label(self, mocks):
+        """A PDS4 kernel gets a PDS4 label, written with the default blank
+        line after it."""
         # One kernel in the list, so exactly one product is dispatched and
-        # exactly one label call to check for.
+        # exactly one label call to check for. The spy lets the real helper
+        # run while it records how it was called.
         mocks.ReleasePlan.return_value.kernel_list = ['maven_2024.bsp']
-        run_pipeline(_args())
+        with patch('pds.naif_pds4_bundler.pipeline.npb._write_label',
+                   wraps=_write_label) as write_label_spy:
+            run_pipeline(_args())
         kernel_product = mocks.SpiceKernelProduct.return_value
 
         # Unlike InventoryPDS4Label, this label class is only ever used here, so
@@ -751,7 +783,13 @@ class TestPhase6StagingBundleAndCollections:
         # npb.py writes the label itself, right after building it.
         mocks.SpiceKernelPDS4Label.return_value.write_label.assert_called_once()
 
+        # No keyword argument, so the blank line follows the label
+        write_label_spy.assert_any_call(ANY, kernel_product,
+                                        mocks.SpiceKernelPDS4Label)
+
     def test_kernel_product_labeled_with_pds3_label(self, mocks):
+        """A PDS3 kernel gets a PDS3 label, written without a blank line
+        after it, and the label is then inserted in the kernel."""
         # Same setup as above, but switched to PDS3.
         mocks.Setup.return_value.pds_version = '3'
         mocks.ReleasePlan.return_value.kernel_list = ['maven_2024.bsp']
@@ -766,11 +804,12 @@ class TestPhase6StagingBundleAndCollections:
             lambda: calls.append('insert_label')
         )
 
-        run_pipeline(_args())
+        with patch('pds.naif_pds4_bundler.pipeline.npb._write_label',
+                   wraps=_write_label) as write_label_spy:
+            run_pipeline(_args())
         kernel_product = mocks.SpiceKernelProduct.return_value
 
-        # PDS3 picks the PDS3 label class instead -- this is the branch that
-        # used to live inside SpiceKernelProduct.__init__.
+        # PDS3 picks the PDS3 label class instead.
         mocks.SpiceKernelPDS3Label.assert_called_once_with(kernel_product)
 
         assert kernel_product.label is mocks.SpiceKernelPDS3Label.return_value
@@ -778,6 +817,11 @@ class TestPhase6StagingBundleAndCollections:
         # npb.py writes the label, then embeds it in the kernel. The order
         # matters because insert_label() reads the file write_label() creates.
         assert calls == ['write_label', 'insert_label']
+
+        # The blank line after the label is turned off
+        write_label_spy.assert_any_call(ANY, kernel_product,
+                                        mocks.SpiceKernelPDS3Label,
+                                        trailing_blank_line=False)
 
     def test_orbnum_product_dispatched_for_nrb_kernel(self, mocks):
         # .nrb files are dispatched to OrbnumFileProduct and added to the miscellaneous collection.

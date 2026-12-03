@@ -249,11 +249,6 @@ class TestChecksumPDS3LabelIntegration:
         class does not override it, so it must stay False."""
         assert ChecksumPDS3Label._context_from_product is False
 
-    def test_trailing_blank_log_attribute_is_true(self):
-        """Pins _trailing_blank_log to PDSLabel's inherited default: this
-        class does not override it, so it must stay True."""
-        assert ChecksumPDS3Label._trailing_blank_log is True
-
     # ------------------------------------------------------------------
     # Fixtures
     # ------------------------------------------------------------------

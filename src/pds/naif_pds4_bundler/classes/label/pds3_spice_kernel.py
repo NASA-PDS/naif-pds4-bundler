@@ -17,9 +17,6 @@ class SpiceKernelPDS3Label(PDS3Label):
     :param product: SPICE Kernel product to be labeled
     """
 
-    # The pipeline logs no blank line after writing this label.
-    _trailing_blank_log = False
-
     def __init__(self, product) -> None:
         """Constructor."""
         super().__init__(product)

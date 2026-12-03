@@ -99,11 +99,6 @@ def _build_label(product, extra_setup=None):
 class TestSpiceKernelPDS3LabelInit:
     """Tests for SpiceKernelPDS3Label.__init__."""
 
-    def test_trailing_blank_log_attribute_is_false(self):
-        """Guards against a silent regression if this class is renamed
-        without carrying the attribute over."""
-        assert SpiceKernelPDS3Label._trailing_blank_log is False
-
     def test_context_from_product_attribute_is_false(self):
         """Pins _context_from_product to PDSLabel's inherited default: this
         class does not override it, so it must stay False."""

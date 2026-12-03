@@ -1046,22 +1046,15 @@ class TestPDSLabelCompareHelpers:
 
 
 # ===========================================================================
-# PDSLabel context/logging attribute defaults
+# PDSLabel context attribute default
 # ===========================================================================
-# Each leaf class's own override of these attributes is pinned in that
-# class's own test file instead of here.
+# Each leaf class's own override of this attribute is pinned in that class's
+# own test file instead of here.
 
 class TestPDSLabelContextAttributeDefaults:
-    """Pin the base PDSLabel defaults for _context_from_product/
-    _trailing_blank_log."""
+    """Pin the base PDSLabel default for _context_from_product."""
 
-    @pytest.mark.parametrize(
-        ["attr", "expected"],
-        [
-            ("_context_from_product", False),
-            ("_trailing_blank_log", True),
-        ],
-        ids=["context-default-False", "trailing-log-default-True"],
-    )
-    def test_default_attribute(self, attr, expected):
-        assert getattr(PDSLabel, attr) is expected
+    def test_context_from_product_defaults_to_false(self) -> None:
+        """A label takes its missions, observers and targets from the setup
+        unless its class says otherwise."""
+        assert PDSLabel._context_from_product is False
