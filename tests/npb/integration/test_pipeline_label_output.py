@@ -38,10 +38,15 @@ LOG_STOP = "Step 7 - "
 OUT_START = "-- SPICE kernel collection/data processing."
 OUT_STOP = "-- Generation of meta-kernel(s)."
 
+# Paths of the labels relative to the staging area. NPB writes them with the
+# separator of the platform, a backslash on Windows.
+PDS3_LABEL = Path("data/sclk/mro_sclkscet_00100_65536.lbl")
+PDS4_LABEL = Path("spice_kernels/lsk/naif0012.xml")
+
 # Log records as the console shows them with the non-debug format of Log.
 PDS3_LOG = [
     "INFO    : -- Labeling mro_sclkscet_00100_65536.tsc...",
-    "INFO    : -- Created data/sclk/mro_sclkscet_00100_65536.lbl",
+    f"INFO    : -- Created {PDS3_LABEL}",
     "INFO    : -- Updating label in kernel.",
     "INFO    : -- Label inserted to text kernel.",
     "INFO    : ",
@@ -49,7 +54,7 @@ PDS3_LOG = [
 ]
 PDS3_DIFF_LOG = [
     "INFO    : -- Labeling mro_sclkscet_00100_65536.tsc...",
-    "INFO    : -- Created data/sclk/mro_sclkscet_00100_65536.lbl",
+    f"INFO    : -- Created {PDS3_LABEL}",
     "INFO    : -- Comparing label...",
     "WARNING : -- No other version of the product label has been found.",
     "WARNING : -- No similar label has been found.",
@@ -61,13 +66,13 @@ PDS3_DIFF_LOG = [
 ]
 PDS4_LOG = [
     "INFO    : -- Labeling naif0012.tls...",
-    "INFO    : -- Created spice_kernels/lsk/naif0012.xml",
+    f"INFO    : -- Created {PDS4_LABEL}",
     "INFO    : ",
     "INFO    : ",
 ]
 PDS4_DIFF_LOG = [
     "INFO    : -- Labeling naif0012.tls...",
-    "INFO    : -- Created spice_kernels/lsk/naif0012.xml",
+    f"INFO    : -- Created {PDS4_LABEL}",
     "INFO    : -- Comparing label...",
     "WARNING : -- No other version of the product label has been found.",
     "WARNING : -- No similar label has been found.",
@@ -77,11 +82,11 @@ PDS4_DIFF_LOG = [
 ]
 PDS3_OUT = [
     "-- SPICE kernel collection/data processing.",
-    "   * Created data/sclk/mro_sclkscet_00100_65536.lbl.",
+    f"   * Created {PDS3_LABEL}.",
 ]
 PDS4_OUT = [
     "-- SPICE kernel collection/data processing.",
-    "   * Created spice_kernels/lsk/naif0012.xml.",
+    f"   * Created {PDS4_LABEL}.",
 ]
 
 # The log only reaches stderr with '--verbose'. The 'Created' line and the
@@ -148,11 +153,14 @@ def test_labelling_output(
     printed only with neither '--silent' nor '--verbose'.
     """
     # Put the kernel in the sandbox and build the configuration of the run.
+    # A text kernel needs LF line ends, but a Windows checkout may give it
+    # CRLF ones, so the copy is written back with LF.
     # In labelling mode a PDS3 run copies 'dsindex.tab' and 'dsindex.lbl' to
     # the bundle area, but nothing generates them before it stops, so empty
     # ones are left in the staging area; a PDS4 run doesn't look at them.
     config, kernel, tags = product
-    install_kernel(kernel)
+    copy = install_kernel(kernel)
+    copy.write_bytes(copy.read_bytes().replace(b"\r\n", b"\n"))
     (sandbox.staging / "dsindex.tab").touch()
     (sandbox.staging / "dsindex.lbl").touch()
     setup = make_setup(config, tags=tags)
