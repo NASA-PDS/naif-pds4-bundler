@@ -7,14 +7,14 @@ import shutil
 from datetime import date
 from pathlib import Path
 
-from .product import Product
+from .product_pds4 import PDS4Product
 from ..exceptions import NPBError
 from ...utils import add_carriage_return
 from ...utils import compare_files
 from ...utils import find_latest_versioned_file
 
 
-class SpicedsProduct(Product):
+class SpicedsProduct(PDS4Product):
     """Class to process the SPICEDS file.
 
     :param setup:      NPB execution setup object

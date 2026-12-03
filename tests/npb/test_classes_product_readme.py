@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, mock_open, patch
 import pytest
 
 from pds.naif_pds4_bundler.classes.label.pds4_bundle import BundlePDS4Label
+from pds.naif_pds4_bundler.classes.product.product_pds4 import PDS4Product
 from pds.naif_pds4_bundler.classes.product.product_readme import ReadmeProduct
 from pds.naif_pds4_bundler.classes.exceptions import NPBError
 
@@ -18,6 +19,8 @@ from pds.naif_pds4_bundler.classes.exceptions import NPBError
 # real Product registration, label generation and filesystem helpers never run.
 # ---------------------------------------------------------------------------
 MOD = 'pds.naif_pds4_bundler.classes.product.product_readme'
+# Where Product is defined, to patch the methods the readme inherits.
+BASE = 'pds.naif_pds4_bundler.classes.product.product.Product'
 
 
 # ---------------------------------------------------------------------------
@@ -79,9 +82,9 @@ def build_product(setup, bundle, fake_product_init):
     :param fake_product_init: stand-in for ``Product.__init__``
     :return:       tuple ``(product, mocks_dict)``
     """
-    with patch(f'{MOD}.Product.__init__', autospec=True,
+    with patch(f'{BASE}.__init__', autospec=True,
                side_effect=fake_product_init) as m_init, \
-         patch(f'{MOD}.Product.derive_file_attributes'), \
+         patch(f'{BASE}.derive_file_attributes'), \
          patch(f'{MOD}.md5', return_value='d' * 32) as m_md5, \
          patch.object(ReadmeProduct, '_write_product') as m_write:
         product = ReadmeProduct(setup, bundle)
@@ -458,3 +461,30 @@ class TestReadmeProductWriteProduct:
 
         captured = capsys.readouterr()
         assert captured.out == expected_out
+
+
+# ===========================================================================
+# ReadmeProduct hierarchy
+# ===========================================================================
+
+def test_archive_path_comes_from_the_pds4_base(tmp_path) -> None:
+    """The archive path of a readme inside the '<acronym>_spice' directory
+    starts below that directory, even if 'pds_version' says '3'. The readme
+    is a PDS4 product.
+    """
+    # A readme built without running its constructor, inside a PDS4 bundle
+    # directory. The setup claims PDS3, which would send the fallback of
+    # Product to look for the volume id instead.
+    setup = SimpleNamespace(pds_version='3', volume_id='maven_1001',
+                            mission_acronym='maven')
+    product = ReadmeProduct.__new__(ReadmeProduct)
+    product.setup = setup
+    product._registered_path = str(tmp_path / 'maven_spice' / 'readme.txt')
+
+    # Ask for the archive path.
+    archive_path = product.archive_path
+
+    # The path was cut at 'maven_spice', so the PDS4 base class answered and
+    # the setup was not consulted.
+    assert archive_path == Path('readme.txt')
+    assert issubclass(ReadmeProduct, PDS4Product)

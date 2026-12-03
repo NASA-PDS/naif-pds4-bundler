@@ -2,12 +2,12 @@
 import logging
 import os
 
-from .product import Product
+from .product_pds3 import PDS3Product
 from ...utils import compare_files
 from ...utils import string_in_file
 
 
-class PDS3DocumentProduct(Product):
+class PDS3DocumentProduct(PDS3Product):
     """Class that represents a PDS3 Document Product.
 
     :param setup: NPB execution setup object
