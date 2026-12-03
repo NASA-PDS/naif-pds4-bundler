@@ -158,8 +158,7 @@ class TestDocumentPDS4LabelIntegration:
             logical_identifier='urn:nasa:pds:maven_spice',
             end_of_line='LF',
             eol_pds4='\n',
-            xml_tab=1,
-            args=SimpleNamespace(silent=True, verbose=False, diff=False))
+            xml_tab=1)
 
         collection = SimpleNamespace(
             name='document',

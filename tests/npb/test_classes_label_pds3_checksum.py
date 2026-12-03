@@ -10,7 +10,6 @@ Two test classes are provided:
   and the real template file, writing an actual label to a temp directory
   and asserting on its contents.
 """
-import logging
 from pathlib import Path
 import textwrap
 from unittest.mock import MagicMock, patch
@@ -37,11 +36,7 @@ def _make_setup(tmp_path: Path, *, pds_version: str = "3") -> MagicMock:
     setup.templates_directory = str(tmp_path / "templates")
     setup.staging_directory = str(tmp_path / "staging")
     setup.working_directory = str(tmp_path / "work")
-    setup.args.diff = False
     setup.eol_pds3 = "\r\n"
-    # args namespace expected by write_label
-    setup.args.silent = True
-    setup.args.verbose = False
     return setup
 
 
@@ -247,9 +242,6 @@ class TestChecksumPDS3LabelIntegration:
 
     These tests instantiate the real class (without patching write_label)
     and assert on the content of the label file written to a temp directory.
-
-    External I/O that is *unrelated* to label writing (logging, compare) is
-    still mocked to keep the tests self-contained.
     """
 
     def test_context_from_product_attribute_is_false(self):
@@ -359,23 +351,6 @@ class TestChecksumPDS3LabelIntegration:
             'END                                                                           \r\n')
 
         assert written_label == expected_label
-
-    def test_write_label_emits_trailing_blank_log(self, env, caplog):
-        """Contrast case for SpiceKernelPDS3Label's suppression test: this
-        class does not override _trailing_blank_log, so the real, inherited
-        write_label() must still emit its trailing blank log line."""
-        setup = env["setup"]
-        product = env["product"]
-
-        product.setup = setup
-
-        # Construction logs nothing, so any blank line captured here comes
-        # from write_label() itself.
-        with caplog.at_level(logging.INFO):
-            ChecksumPDS3Label(product).write_label()
-
-        # The gated call is logging.info(""); caplog records it as "".
-        assert caplog.messages.count("") == 1
 
     # ------------------------------------------------------------------
     # 7. write_label returns the relative label path

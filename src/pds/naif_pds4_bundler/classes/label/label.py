@@ -24,7 +24,7 @@ class PDSLabel:
     # of from setup.
     _context_from_product: bool = False
 
-    # Whether write_label() emits a trailing blank logging.info("") line.
+    # Whether the pipeline logs a blank line after writing this label.
     _trailing_blank_log: bool = True
 
     def __init__(self, product) -> None:
@@ -179,22 +179,6 @@ class PDSLabel:
                     f.write(line)
 
         created_file = Path(self.name).relative_to(self.setup.staging_directory)
-
-        logging.info('-- Created %s', created_file)
-
-        if not self.setup.args.silent and not self.setup.args.verbose:
-            print(f'   * Created {created_file}.')
-
-        #
-        # Wrap lines for PDS3 labels.
-        #
-        if self.setup.args.diff:
-            self.compare()
-
-        # If True, emits a blank log line after this label's own messages,
-        # separating them from whatever is logged next.
-        if self._trailing_blank_log:
-            logging.info("")
 
         return str(created_file)
 

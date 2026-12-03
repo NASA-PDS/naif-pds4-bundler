@@ -17,7 +17,7 @@ class SpiceKernelPDS3Label(PDS3Label):
     :param product: SPICE Kernel product to be labeled
     """
 
-    # write_label() does not emit a trailing blank log line for this class.
+    # The pipeline logs no blank line after writing this label.
     _trailing_blank_log = False
 
     def __init__(self, product) -> None:

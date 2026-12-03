@@ -30,6 +30,7 @@ from contextlib import ExitStack
 import logging
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Callable
 from unittest.mock import DEFAULT, MagicMock, call, patch
 
 import pytest
@@ -283,6 +284,92 @@ class TestWriteLabel:
     def test_returned_path_is_registered(self, written):
         written.run_state.register_label_file.assert_called_once_with(
             written.label_cls.return_value.write_label.return_value)
+
+    @pytest.fixture
+    def write(self) -> Callable[..., MagicMock]:
+        """Provide a function that runs _write_label with a mock label.
+
+        The function takes the run options and the blank line setting of the
+        label, and returns the label so tests can look at what was done with
+        it.
+        """
+        def _write(diff: str | None = None, silent: bool = False,
+                   verbose: bool = False,
+                   trailing_blank_log: bool = True) -> MagicMock:
+            label = MagicMock()
+            label.setup.args = SimpleNamespace(diff=diff, silent=silent,
+                                               verbose=verbose)
+            label._trailing_blank_log = trailing_blank_log
+            label.write_label.return_value = "spice_kernels/lsk/naif0012.xml"
+            _write_label(MagicMock(), MagicMock(), MagicMock(return_value=label))
+            return label
+
+        return _write
+
+    @pytest.mark.parametrize(
+        ["silent", "verbose", "expected_out"],
+        [
+            pytest.param(False, False,
+                         "   * Created spice_kernels/lsk/naif0012.xml.\n",
+                         id="neither"),
+            pytest.param(True, False, "", id="silent"),
+            pytest.param(False, True, "", id="verbose"),
+            pytest.param(True, True, "", id="silent-and-verbose"),
+        ])
+    def test_created_label_is_logged_and_printed(
+            self, write: Callable[..., MagicMock],
+            caplog: pytest.LogCaptureFixture,
+            capsys: pytest.CaptureFixture[str], silent: bool, verbose: bool,
+            expected_out: str) -> None:
+        """The label is always logged as created, and printed as created only
+        when the run is neither silent nor verbose."""
+        # Write a label on a run with the console options of the case
+        with caplog.at_level(logging.INFO):
+            write(silent=silent, verbose=verbose)
+
+        # The 'Created' record is there in every case, the printed line isn't
+        assert "-- Created spice_kernels/lsk/naif0012.xml" in caplog.messages
+        assert capsys.readouterr().out == expected_out
+
+    @pytest.mark.parametrize(
+        ["diff", "compared"],
+        [
+            pytest.param(None, False, id="without-diff"),
+            pytest.param("log", True, id="with-diff"),
+        ])
+    def test_label_is_compared_only_with_diff(
+            self, write: Callable[..., MagicMock], diff: str | None,
+            compared: bool) -> None:
+        """The label is compared with another label only when the run asks
+        for diffs."""
+        # Write a label with or without '--diff'
+        label = write(diff=diff)
+
+        # compare() ran only on the run with '--diff'
+        assert label.compare.called is compared
+
+    @pytest.mark.parametrize(
+        ["trailing_blank_log", "expected_log"],
+        [
+            pytest.param(True,
+                         ["-- Created spice_kernels/lsk/naif0012.xml", ""],
+                         id="blank-line"),
+            pytest.param(False,
+                         ["-- Created spice_kernels/lsk/naif0012.xml"],
+                         id="no-blank-line"),
+        ])
+    def test_blank_line_is_logged_unless_the_label_turns_it_off(
+            self, write: Callable[..., MagicMock],
+            caplog: pytest.LogCaptureFixture, trailing_blank_log: bool,
+            expected_log: list[str]) -> None:
+        """A blank line is logged after the 'Created' record, unless the
+        label class turns it off."""
+        # Write a label whose class does or doesn't want the blank line
+        with caplog.at_level(logging.INFO):
+            write(trailing_blank_log=trailing_blank_log)
+
+        # The blank line, when there is one, comes right after 'Created'
+        assert caplog.messages == expected_log
 
 
 # ---------------------------------------------------------------------------
