@@ -1,6 +1,6 @@
 """Unit tests for the pds.naif_pds4_bundler.utils.files module."""
+from contextlib import nullcontext
 from dataclasses import dataclass
-import io
 import logging
 from pathlib import Path
 import re
@@ -279,6 +279,7 @@ def test_check_line_length():
     errors = files.check_line_length(mk)
     assert errors == expected
 
+
 # ----------------------------------------------------------------------------
 # files.check_list_duplicates test
 # ----------------------------------------------------------------------------
@@ -287,6 +288,9 @@ def test_check_line_length():
     ([KERNELS/'ck'/'insight_ida_enc_200829_201220_v1.bc'], False),
     ([KERNELS/'dsk'/'DEIMOS_K005_THO_V01.BDS', KERNELS/'dsk'/'DEIMOS_K005_THO_V01.BDS'], True),
     ([], False),
+    (["a", "b", "a"], True),
+    (["a", "b", "c", "d", "a"], True),
+    (["a", "b", "c", "d"], False),
 ])
 def test_check_list_duplicates(lst, expected):
     """Test check_list_duplicates function using pytest."""
@@ -1202,33 +1206,27 @@ def test_product_mapping(tmp_path, miss_acr,  rel, ker_list, text, name, expecte
 
     assert result == expected
 
-def test_product_mapping_no_mapping_raises(monkeypatch, tmp_path):
-    """A kernel with no mapping is an error unless the caller opts out."""
+@pytest.mark.parametrize("kwargs, expectation, expected", [
+    ({}, pytest.raises(NPBError, match="does not have mapping"), None),
+    ({"raise_if_missing": True},
+     pytest.raises(NPBError, match="does not have mapping"), None),
+    ({"raise_if_missing": False}, nullcontext(), False),
+], ids=["default", "raise", "no_raise"])
+def test_product_mapping_missing_mapping(tmp_path, kwargs, expectation,
+                                         expected):
+    """A missing mapping raises unless the caller opts out."""
     setup = MagicMock()
     setup.working_directory = str(tmp_path)
     setup.mission_acronym = "NoOne"
     setup.run_type = "Release"
     setup.release = "1"
+    (tmp_path / "NoOne_Release_01.kernel_list").write_text("")
+    result = None
 
-    monkeypatch.setattr("builtins.open", lambda f, read, encoding: io.StringIO(""))
+    with expectation:
+        result = files.product_mapping("NON_EXISTENT", setup, **kwargs)
 
-    with pytest.raises(NPBError, match="does not have mapping"):
-        files.product_mapping("NON_EXISTENT", setup, cleanup=True)
-
-
-def test_product_mapping_cleanup(monkeypatch, tmp_path):
-    """Test product_mapping using pytest - check cleanup=False returns False instead of raising."""
-    setup = MagicMock()
-    setup.working_directory = str(tmp_path)
-    setup.mission_acronym = "NoOne"
-    setup.run_type = "Release"
-    setup.release = "1"
-
-    monkeypatch.setattr("builtins.open", lambda f, read, encoding: io.StringIO(""))
-
-    result = files.product_mapping("NON_EXISTENT", setup, cleanup=False)
-
-    assert result is False
+    assert result == expected
 
 # ----------------------------------------------------------------------------
 # files.replace_string_in_file test
