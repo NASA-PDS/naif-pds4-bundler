@@ -279,6 +279,7 @@ def test_check_line_length():
     errors = files.check_line_length(mk)
     assert errors == expected
 
+
 # ----------------------------------------------------------------------------
 # files.check_list_duplicates test
 # ----------------------------------------------------------------------------
@@ -287,6 +288,9 @@ def test_check_line_length():
     ([KERNELS/'ck'/'insight_ida_enc_200829_201220_v1.bc'], False),
     ([KERNELS/'dsk'/'DEIMOS_K005_THO_V01.BDS', KERNELS/'dsk'/'DEIMOS_K005_THO_V01.BDS'], True),
     ([], False),
+    (["a", "b", "a"], True),
+    (["a", "b", "c", "d", "a"], True),
+    (["a", "b", "c", "d"], False),
 ])
 def test_check_list_duplicates(lst, expected):
     """Test check_list_duplicates function using pytest."""
