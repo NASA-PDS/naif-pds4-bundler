@@ -52,11 +52,18 @@ class TestDocumentCollectionInit:
         assert obj.setup  is setup
         assert obj.bundle is bundle
 
-    def test_neither_pds3_nor_pds4_raises_attribute_error(self):
-        """If pds_version is neither '3' nor '4', self.type is never assigned
-        and the super().__init__ call raises AttributeError."""
-        with pytest.raises(AttributeError):
-            DocumentCollection(make_setup(pds_version="99"), MagicMock())
+    @pytest.mark.parametrize("pds_version", ["2", "99"])
+    def test_neither_pds3_nor_pds4_raises_unbound_local_error(
+            self, pds_version):
+        """If pds_version is neither '3' nor '4', no collection name is chosen
+        and the constructor raises UnboundLocalError.
+        """
+        # Build a setup whose version has no collection name.
+        setup = make_setup(pds_version=pds_version)
+
+        # The constructor fails when it reads the name it never chose.
+        with pytest.raises(UnboundLocalError):
+            DocumentCollection(setup, MagicMock())
 
 
 # ---------------------------------------------------------------------------

@@ -15,11 +15,11 @@ class DocumentCollection(Collection):
     def __init__(self, setup, bundle) -> None:
         """Constructor."""
         if setup.pds_version == "3":
-            self.type = "DOCUMENT"
+            c_type = "DOCUMENT"
         elif setup.pds_version == "4":
-            self.type = "document"
+            c_type = "document"
 
-        super().__init__(self.type, setup, bundle)
+        super().__init__(c_type, setup, bundle)
 
     def get_pds3_documents(self) -> list[PDS3DocumentProduct]:
         """Collects the updated PDS3 documents for the increment.

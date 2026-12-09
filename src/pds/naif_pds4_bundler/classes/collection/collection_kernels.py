@@ -31,14 +31,12 @@ class SpiceKernelsCollection(Collection):
         """Constructor."""
         self.bundle = bundle
         self.list = kernels
-        self.type = "spice_kernels"
-        """Collection type (`str`)."""
 
         if setup.pds_version == "4":
             self.start_time = setup.mission_start
             self.stop_time = setup.mission_finish
 
-        super().__init__(self.type, setup, bundle)
+        super().__init__("spice_kernels", setup, bundle)
 
     def determine_meta_kernels(self) -> dict[str, bool]:
         """Determine the name of the Meta-kernel(s) to be generated.

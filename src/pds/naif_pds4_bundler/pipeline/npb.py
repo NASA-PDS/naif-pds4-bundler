@@ -461,7 +461,7 @@ def run_pipeline(args: PipelineArgs) -> None:
             #
 
             # Report the Collection generation step.
-            log_step(setup, run_state, title=f'Generation of {miscellaneous_collection.kind} collection')
+            log_step(setup, run_state, title=f'Generation of {miscellaneous_collection.name} collection')
 
             if setup.increment:
                 checksum_dir = (
