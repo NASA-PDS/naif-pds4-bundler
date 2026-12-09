@@ -35,6 +35,11 @@ class Collection:
         if setup.pds_version == "4":
             self.set_collection_lid()
 
+    @property
+    def type(self) -> str:
+        """Kind of collection, the same value as :attr:`name`."""
+        return self.name
+
     def add(self, element):
         """Add a Product to the Collection.
 

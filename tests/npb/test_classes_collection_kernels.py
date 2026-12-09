@@ -93,10 +93,16 @@ class TestSpiceKernelsCollectionInit:
 
     @pytest.mark.parametrize('pds_version', ['3', '4'])
     def test_type_always_set_to_spice_kernels(self, pds_version):
+        """The collection is named 'spice_kernels' for both PDS versions, and
+        type reports the same value as name.
+        """
         setup = self.make_setup(pds_version=pds_version)
         with patch(_SET_LID):
             obj = SpiceKernelsCollection(setup, make_bundle(), make_kernels())
         assert obj.type == "spice_kernels"
+
+        # The name is the stored value that type reads from.
+        assert obj.name == "spice_kernels"
 
     def test_list_assigned_to_kernels(self):
         kernels = make_kernels()

@@ -156,7 +156,6 @@ def _configure_pds4_defaults(m: SimpleNamespace) -> None:
 
     misc = m.MiscellaneousCollection.return_value
     misc.product = []
-    misc.kind = 'miscellaneous'
     misc.name = 'miscellaneous'
 
     m.SpicedsProduct.return_value.generated = False
