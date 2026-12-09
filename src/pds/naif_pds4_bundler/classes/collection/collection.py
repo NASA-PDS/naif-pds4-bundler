@@ -35,6 +35,11 @@ class Collection:
         if setup.pds_version == "4":
             self.set_collection_lid()
 
+    @property
+    def type(self) -> str:
+        """Kind of collection, the same value as :attr:`name`."""
+        return self.name
+
     def add(self, element):
         """Add a Product to the Collection.
 
@@ -69,13 +74,12 @@ class Collection:
         raise NPBInternalError(
             f"product to replace not found in the {self.name} collection.")
 
-    def set_collection_lid(self):
-        """Set the Bundle LID."""
-        if self.setup.pds_version != "3":
-            self.lid = f"{self.setup.logical_identifier}:{self.type}"
+    def set_collection_lid(self) -> None:
+        """Set the Collection LID."""
+        self.lid = f"{self.setup.logical_identifier}:{self.type}"
 
     def set_collection_vid(self):
-        """Set the Bundle VID.
+        """Set the Collection VID.
 
         In general Collection versions are not equal to the release number.
         If the collection has been updated we obtain the increased version, but

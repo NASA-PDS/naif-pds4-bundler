@@ -37,10 +37,9 @@ def make_setup(pds_version="4", increment=True, release="3",
 def make_collection(c_type="spice_kernels", pds_version="4", **setup_kwargs):
     """Instantiate a Collection with minimal mocking."""
     setup = make_setup(pds_version=pds_version, **setup_kwargs)
-    # Patch set_collection_lid so __init__ doesn't fail on missing 'type' attr
+    # Patch set_collection_lid so these tests don't depend on the LID.
     with patch.object(Collection, "set_collection_lid", autospec=True):
         col = Collection(c_type, setup, bundle=MagicMock())
-    col.type = c_type  # attribute normally set by subclass
     return col, setup
 
 
@@ -79,6 +78,61 @@ class TestCollectionInit:
             Collection("spice_kernel", setup, bundle=MagicMock())
             Collection("spice_kernel", setup, bundle=MagicMock())
         mock_lid.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Collection.type
+# ---------------------------------------------------------------------------
+
+class TestCollectionType:
+    """Tests for Collection.type."""
+
+    @pytest.mark.parametrize("c_type", ["spice_kernels", "document", "extras"])
+    def test_type_returns_name(self, c_type):
+        """type gives back the name the collection was created with, so both
+        attributes hold the same value.
+        """
+        # Build a collection named after its kind.
+        col, _ = make_collection(c_type=c_type)
+
+        # Read the kind through the property.
+        kind = col.type
+
+        # The property returns the stored name.
+        assert kind == c_type
+        assert kind == col.name
+
+    @pytest.mark.parametrize("old_name, new_name", [
+        ("document", "miscellaneous"),
+        ("spice_kernels", "extras"),
+    ])
+    def test_type_follows_name(self, old_name, new_name):
+        """type is not stored: after the name changes, type returns the new
+        name.
+        """
+        # Build a collection and then give it a different name.
+        col, _ = make_collection(c_type=old_name)
+        col.name = new_name
+
+        # Read the kind through the property.
+        kind = col.type
+
+        # The property reads the current name, not the original one.
+        assert kind == new_name
+
+    def test_type_cannot_be_assigned(self):
+        """type is read-only: assigning to it raises AttributeError and the
+        name stays as it was.
+        """
+        # Build a collection.
+        col, _ = make_collection(c_type="spice_kernels")
+
+        # 'type' has no setter, so the assignment is refused.
+        with pytest.raises(AttributeError):
+            col.type = "document"
+
+        # The refused assignment left the name untouched.
+        assert col.name == "spice_kernels"
 
 
 # ---------------------------------------------------------------------------
@@ -215,16 +269,11 @@ class TestCollectionReplace:
 class TestCollectionSetCollectionLid:
     """Tests for Collection.set_collection_lid."""
 
-    def test_lid_set_when_not_pds3(self):
+    def test_lid_set(self):
         col, setup = make_collection(c_type="spice_kernel", pds_version="4")
         col.set_collection_lid()
         expected = f"{setup.logical_identifier}:spice_kernel"
         assert col.lid == expected
-
-    def test_lid_not_set_when_pds3(self):
-        col, _ = make_collection(pds_version="3")
-        col.set_collection_lid()
-        assert not hasattr(col, "lid")
 
 
 # ---------------------------------------------------------------------------
@@ -239,7 +288,6 @@ class TestCollectionSetCollectionVid:
     @staticmethod
     def _collection(c_type="spice_kernel", **setup_kwargs):
         col, setup = make_collection(c_type=c_type, **setup_kwargs)
-        col.type = c_type
         return col, setup
 
     def test_no_increment_uses_release(self, caplog):

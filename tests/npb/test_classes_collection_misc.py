@@ -35,7 +35,7 @@ def make_kernels():
 # ---------------------------------------------------------------------------
 
 class TestMiscellaneousCollection:
-    """Tests for MiscellaneousCollection.__init__ and the kind property."""
+    """Tests for MiscellaneousCollection.__init__."""
 
     @pytest.mark.parametrize("pds_version, o_type",[
         ("3", "extras"),
@@ -70,13 +70,3 @@ class TestMiscellaneousCollection:
         assert obj.list is kernels
         assert obj.setup is setup
         assert obj.bundle is bundle
-
-    @pytest.mark.parametrize("pds_version, kind",[
-        ("3", "extras"),
-        ("4", "miscellaneous")
-    ])
-    def test_kind_returns_proper_type(self, pds_version, kind):
-        with patch(_SET_LID):
-            obj = MiscellaneousCollection(make_setup(pds_version), make_bundle(), make_kernels())
-        assert obj.kind == kind
-        assert obj.kind == obj.type

@@ -1,5 +1,6 @@
 """Tests for DocumentCollection — one test class per method.
 """
+import glob
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -52,11 +53,18 @@ class TestDocumentCollectionInit:
         assert obj.setup  is setup
         assert obj.bundle is bundle
 
-    def test_neither_pds3_nor_pds4_raises_attribute_error(self):
-        """If pds_version is neither '3' nor '4', self.type is never assigned
-        and the super().__init__ call raises AttributeError."""
-        with pytest.raises(AttributeError):
-            DocumentCollection(make_setup(pds_version="99"), MagicMock())
+    @pytest.mark.parametrize("pds_version", ["2", "99"])
+    def test_neither_pds3_nor_pds4_raises_unbound_local_error(
+            self, pds_version):
+        """If pds_version is neither '3' nor '4', no collection name is chosen
+        and the constructor raises UnboundLocalError.
+        """
+        # Build a setup whose version has no collection name.
+        setup = make_setup(pds_version=pds_version)
+
+        # The constructor fails when it reads the name it never chose.
+        with pytest.raises(UnboundLocalError):
+            DocumentCollection(setup, MagicMock())
 
 
 # ---------------------------------------------------------------------------
@@ -172,5 +180,42 @@ class TestDocumentCollectionGetPds3Documents:
         with patch(_GLOB, return_value=[]) as mock_glob:
             obj.get_pds3_documents()
         mock_glob.assert_called_once_with(
-            "/my/staging/**/*[.]*", recursive=True
+            "/my/staging/**/*.*", recursive=True
         )
+
+    def test_search_matches_the_old_pattern_on_a_real_tree(self, tmp_path):
+        """The search finds files and directories with a dot in their name,
+        at any depth and skipping names that start with a dot, in the same
+        order as the pattern '**/*[.]*' did.
+        """
+        # Build a tree with names the search must pick up, skip or ignore.
+        # Every name that is picked up contains '.txt' or '.cat' so the
+        # file-type check lets it through to the product class.
+        for name in [
+            "a.txt", "sub/b.cat", "aareadme.txt",
+            "dir.txt/inner.txt", "dir.txt/README",
+            ".hidden.txt", ".hid/x.cat", "sub/.h2.txt", "README",
+        ]:
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x")
+        obj = self._make_instance(staging_dir=str(tmp_path))
+
+        # Run the real search, keeping the paths given to the product class.
+        mock_doc = MagicMock(new_product=True)
+        with patch(_PDS3_PRODUCT_CLS, return_value=mock_doc) as mock_cls:
+            obj.get_pds3_documents()
+        found = [call.args[1] for call in mock_cls.call_args_list]
+
+        # Hidden names and names without a dot are left out, and the
+        # directory 'dir.txt' is found because its name has a dot.
+        assert sorted(found) == sorted(
+            str(tmp_path / name) for name in [
+                "a.txt", "sub/b.cat", "aareadme.txt",
+                "dir.txt", "dir.txt/inner.txt",
+            ]
+        )
+
+        # The order is the one the old pattern gives on the same tree.
+        old_order = glob.glob(f"{tmp_path}/**/*[.]*", recursive=True)
+        assert found == [path for path in old_order if path in found]

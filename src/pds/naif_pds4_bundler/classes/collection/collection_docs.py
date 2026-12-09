@@ -15,11 +15,11 @@ class DocumentCollection(Collection):
     def __init__(self, setup, bundle) -> None:
         """Constructor."""
         if setup.pds_version == "3":
-            self.type = "DOCUMENT"
+            c_type = "DOCUMENT"
         elif setup.pds_version == "4":
-            self.type = "document"
+            c_type = "document"
 
-        super().__init__(self.type, setup, bundle)
+        super().__init__(c_type, setup, bundle)
 
     def get_pds3_documents(self) -> list[PDS3DocumentProduct]:
         """Collects the updated PDS3 documents for the increment.
@@ -27,8 +27,11 @@ class DocumentCollection(Collection):
         :return: The documents added to the collection, in the order found.
         """
         documents = []
+
+        # '**/*.*' matches any name with a dot, at any depth. glob leaves
+        # out hidden names, those that start with a dot.
         for file in glob.glob(
-            f"{self.setup.staging_directory}/**/*[.]*", recursive=True
+            f"{self.setup.staging_directory}/**/*.*", recursive=True
         ):
             if ".txt" in file or ".cat" in file or "aareadme." in file:
                 document = PDS3DocumentProduct(self.setup, file)
