@@ -27,8 +27,11 @@ class DocumentCollection(Collection):
         :return: The documents added to the collection, in the order found.
         """
         documents = []
+
+        # '**/*.*' matches any name with a dot, at any depth. glob leaves
+        # out hidden names, those that start with a dot.
         for file in glob.glob(
-            f"{self.setup.staging_directory}/**/*[.]*", recursive=True
+            f"{self.setup.staging_directory}/**/*.*", recursive=True
         ):
             if ".txt" in file or ".cat" in file or "aareadme." in file:
                 document = PDS3DocumentProduct(self.setup, file)
