@@ -1217,11 +1217,11 @@ def test_product_mapping_no_mapping_raises(monkeypatch, tmp_path):
     monkeypatch.setattr("builtins.open", lambda f, read, encoding: io.StringIO(""))
 
     with pytest.raises(NPBError, match="does not have mapping"):
-        files.product_mapping("NON_EXISTENT", setup, cleanup=True)
+        files.product_mapping("NON_EXISTENT", setup, raise_if_missing=True)
 
 
 def test_product_mapping_cleanup(monkeypatch, tmp_path):
-    """Test product_mapping using pytest - check cleanup=False returns False instead of raising."""
+    """Test product_mapping using pytest - check raise_if_missing=False returns False instead of raising."""
     setup = MagicMock()
     setup.working_directory = str(tmp_path)
     setup.mission_acronym = "NoOne"
@@ -1230,7 +1230,7 @@ def test_product_mapping_cleanup(monkeypatch, tmp_path):
 
     monkeypatch.setattr("builtins.open", lambda f, read, encoding: io.StringIO(""))
 
-    result = files.product_mapping("NON_EXISTENT", setup, cleanup=False)
+    result = files.product_mapping("NON_EXISTENT", setup, raise_if_missing=False)
 
     assert result is False
 
