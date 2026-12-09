@@ -20,6 +20,11 @@ ORBNUM_CONTENT = (
 )
 
 
+# What stage_file returns: the staged path and whether it had to copy the file
+FILE_COPIED = ("staged", True)
+FILE_ALREADY_STAGED = ("staged", False)
+
+
 @pytest.fixture
 def mock_setup(tmp_path):
     orbnum_dir = tmp_path / "orbnum_dir"
@@ -112,20 +117,19 @@ class TestOrbnumFileProductInit:
             OrbnumFileProduct(mock_setup, "test_file.orb", mock_collection, mock_kernels_collection)
 
     @patch.object(Product, "derive_file_attributes")
-    @patch(f"{MOD}.safe_make_directory")
-    @patch(f"{MOD}.shutil.copy2")
-    @patch(f"{MOD}.os.path.isfile", return_value=False)
+    @patch(f"{MOD}.stage_file", return_value=FILE_COPIED)
     @patch(f"{MOD}.check_eol", return_value=True)
     def test_init_pds4_new_file(
         self,
-        mock_check_eol, _mock_isfile, _mock_copy2, _mock_safe_mkdir, _mock_derive,
+        mock_check_eol, _mock_stage_file, _mock_derive,
         pds4_init_mocks,
         mock_setup, mock_collection, mock_kernels_collection,
     ):
-        """Test full PDS4 initialization with a new file."""
+        """Test full PDS4 initialization when the file is copied to staging."""
         obj = OrbnumFileProduct(mock_setup, "test_file.orb", mock_collection, mock_kernels_collection)
 
         assert obj.extension == "orb"
+        # The staging helper copied the file, so the product is new
         assert obj.new_product is True
         assert obj.lid == "urn:nasa:pds:test:miscellaneous:orbnum_test_file.orb"  # Tests set_product_lid
         assert obj.vid == "1.0"  # Tests set_product_vid
@@ -140,13 +144,11 @@ class TestOrbnumFileProductInit:
         ("4", "miscellaneous"),
     ])
     @patch.object(Product, "derive_file_attributes")
-    @patch(f"{MOD}.safe_make_directory")
-    @patch(f"{MOD}.shutil.copy2")
-    @patch(f"{MOD}.os.path.isfile", return_value=False)
+    @patch(f"{MOD}.stage_file", return_value=FILE_COPIED)
     @patch(f"{MOD}.check_eol", return_value=True)
     def test_init_collection_path(
-            self, _mock_check_eol, _mock_isfile, _mock_copy2, _mock_safe_mkdir,
-            _mock_derive, pds4_init_mocks, mock_setup, mock_collection,
+            self, _mock_check_eol, _mock_stage_file, _mock_derive,
+            pds4_init_mocks, mock_setup, mock_collection,
             mock_kernels_collection, pds_version, directory):
         """Test that the orbnum file is staged under the folder of its PDS
         version."""
@@ -154,7 +156,7 @@ class TestOrbnumFileProductInit:
         # PDS3 they are skipped, so the same patches are harmless there.
         mock_setup.pds_version = pds_version
 
-        # Build the product; the file copy and the directory creation are mocked.
+        # Build the product; the staging is mocked.
         obj = OrbnumFileProduct(mock_setup, "test_file.orb", mock_collection, mock_kernels_collection)
 
         # The collection is the version folder inside the staging directory, and
@@ -163,10 +165,10 @@ class TestOrbnumFileProductInit:
         assert obj.path == str(Path(mock_setup.staging_directory, directory, "orbnum", "test_file.orb"))
 
     @patch.object(Product, "derive_file_attributes")
-    @patch(f"{MOD}.safe_make_directory")
-    @patch(f"{MOD}.os.path.isfile", return_value=True)
-    def test_init_pds3(self, _mock_isfile, _mock_safe_mkdir, _mock_derive, mock_setup, mock_collection, mock_kernels_collection):
-        """Test PDS3 initialization (skips PDS4 specific logic)."""
+    @patch(f"{MOD}.stage_file", return_value=FILE_ALREADY_STAGED)
+    def test_init_pds3(self, _mock_stage_file, _mock_derive, mock_setup, mock_collection, mock_kernels_collection):
+        """Test PDS3 initialization with a file already staged (skips PDS4
+        specific logic)."""
         setup = mock_setup
         setup.pds_version = "3"
         # Remove overrides to test fallback
@@ -176,27 +178,30 @@ class TestOrbnumFileProductInit:
 
         obj = OrbnumFileProduct(setup, "test_file.orb", mock_collection, mock_kernels_collection)
 
+        # The staging helper found the file already staged, so it is not new
         assert obj.new_product is False
         assert obj.path == str(Path(setup.staging_directory, 'extras/orbnum/test_file.orb'))
         assert not hasattr(obj, "lid")
 
     @patch.object(Product, "derive_file_attributes")
-    @patch(f"{MOD}.safe_make_directory")
-    @patch(f"{MOD}.os.path.isfile", return_value=True)
+    @patch(f"{MOD}.stage_file", return_value=FILE_ALREADY_STAGED)
     @patch(f"{MOD}.check_eol", return_value=False)
     def test_init_pds4_existing_file_no_overrides(
         self,
-        _mock_check_eol, _mock_isfile, _mock_safe_mkdir, _mock_derive,
+        _mock_check_eol, _mock_stage_file, _mock_derive,
         pds4_init_mocks,
         mock_setup, mock_collection, mock_kernels_collection,
     ):
-        """When check_eol is False, add_crs_to_file is skipped; and missing mission/observer/target keys fall back to the configuration lookup."""
+        """With the file already staged, the product is not new. When check_eol
+        is False, add_crs_to_file is skipped; and missing
+        mission/observer/target keys fall back to the configuration lookup."""
         del mock_setup.orbnum[0]["mission_name"]
         del mock_setup.orbnum[0]["observer"]
         del mock_setup.orbnum[0]["target"]
 
         obj = OrbnumFileProduct(mock_setup, "test_file.orb", mock_collection, mock_kernels_collection)
 
+        # The staging helper found the file already staged, so it is not new
         assert obj.new_product is False
         pds4_init_mocks["add_crs_to_file"].assert_not_called()
         assert obj.missions == ["mission1"]
@@ -204,14 +209,12 @@ class TestOrbnumFileProductInit:
         assert obj.targets == ["target1"]
 
     @patch.object(Product, "derive_file_attributes")
-    @patch(f"{MOD}.safe_make_directory")
-    @patch(f"{MOD}.shutil.copy2")
-    @patch(f"{MOD}.os.path.isfile", return_value=False)
+    @patch(f"{MOD}.stage_file", return_value=FILE_COPIED)
     @patch(f"{MOD}.check_eol", return_value=True)
     def test_init_pds4_looks_up_missions_observers_targets_with_own_setup(
         self,
-        _mock_check_eol, _mock_isfile, _mock_copy2, _mock_safe_mkdir,
-        _mock_derive, pds4_init_mocks,
+        _mock_check_eol, _mock_stage_file, _mock_derive,
+        pds4_init_mocks,
         mock_setup, mock_collection, mock_kernels_collection,
         mock_mission_observer_target,
     ):
@@ -237,6 +240,44 @@ class TestOrbnumFileProductInit:
             observer="Setup Observer",
             target="Setup Target",
         )
+
+    @pytest.mark.parametrize("copied", [
+        pytest.param(True, id="file_copied"),
+        pytest.param(False, id="file_already_staged"),
+    ])
+    @patch.object(Product, "derive_file_attributes")
+    @patch(f"{MOD}.check_eol", return_value=True)
+    @patch(f"{MOD}.stage_file")
+    def test_init_stages_file_with_shared_helper(
+            self, mock_stage_file: MagicMock, mock_check_eol: MagicMock,
+            _mock_derive: MagicMock, pds4_init_mocks: dict,
+            mock_setup: MagicMock, mock_collection: MagicMock,
+            mock_kernels_collection: MagicMock, copied: bool) -> None:
+        """The ORBNUM file is staged with the shared helper, from the orbnum
+        directory into the 'orbnum' folder of the collection. The product is
+        new only when the helper copied the file, and the line endings are
+        fixed in both cases."""
+        # The helper reports whether it copied the file, and the folder the
+        # file has to be staged into is the one the constructor builds.
+        mock_stage_file.return_value = ("staged", copied)
+        product_path = os.path.join(
+            mock_setup.staging_directory, "miscellaneous", "orbnum") + os.sep
+
+        # Build the product.
+        obj = OrbnumFileProduct(
+            mock_setup, "test_file.orb", mock_collection,
+            mock_kernels_collection)
+
+        # The helper got the file in the orbnum directory and the folder, and
+        # its answer decides if the product is new.
+        mock_stage_file.assert_called_once_with(
+            os.path.join(mock_setup.orbnum_directory, "test_file.orb"),
+            product_path)
+        assert obj.new_product is copied
+
+        # The line endings were checked and fixed whether or not it was copied.
+        mock_check_eol.assert_called_once()
+        pds4_init_mocks["add_crs_to_file"].assert_called_once()
 
     def test_init_pds4_integration(self, mock_setup, mock_collection, mock_kernels_collection):
         """End-to-end PDS4 init on a realistic ORBNUM file.
