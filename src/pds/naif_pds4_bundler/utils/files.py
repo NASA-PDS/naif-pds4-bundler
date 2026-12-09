@@ -327,18 +327,19 @@ def add_crs_to_file(file: str, eol: str) -> None:
         raise NPBError(f"Carriage return adding error for {file}.")
 
 
-def check_list_duplicates(list_of_elements):
+def check_list_duplicates(list_of_elements: list) -> bool:
     """Check if given list contains any duplicates.
 
-    :param list_of_elements: List of SPICE kernel names
-    :type list_of_elements: list
-    :return: True if the input list contains
-             duplicates, False otherwise
-    :rtype: bool
+    The elements must be hashable (e.g. kernel names or product paths).
+
+    :param list_of_elements: List of SPICE kernel names or product paths
+    :return: True if the input list contains duplicates, False otherwise
     """
+    seen = set()
     for elem in list_of_elements:
-        if list_of_elements.count(elem) > 1:
+        if elem in seen:
             return True
+        seen.add(elem)
 
     return False
 
