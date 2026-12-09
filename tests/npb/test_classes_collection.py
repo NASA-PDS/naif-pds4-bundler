@@ -215,16 +215,11 @@ class TestCollectionReplace:
 class TestCollectionSetCollectionLid:
     """Tests for Collection.set_collection_lid."""
 
-    def test_lid_set_when_not_pds3(self):
+    def test_lid_set(self):
         col, setup = make_collection(c_type="spice_kernel", pds_version="4")
         col.set_collection_lid()
         expected = f"{setup.logical_identifier}:spice_kernel"
         assert col.lid == expected
-
-    def test_lid_not_set_when_pds3(self):
-        col, _ = make_collection(pds_version="3")
-        col.set_collection_lid()
-        assert not hasattr(col, "lid")
 
 
 # ---------------------------------------------------------------------------

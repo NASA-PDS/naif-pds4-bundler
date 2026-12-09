@@ -3,7 +3,7 @@ from .collection import Collection
 
 
 class MiscellaneousCollection(Collection):
-    """Class to generate a PDS4 or PDS3 Document Collection.
+    """Class to generate a PDS4 or PDS3 Miscellaneous Collection.
 
     :param setup:   NPB execution setup object
     :param bundle:  Bundle object
