@@ -1,6 +1,5 @@
 """Implementation of the Release Plan class.
 """
-import glob
 import logging
 import os
 from pathlib import Path
@@ -8,6 +7,9 @@ import re
 
 from .exceptions import NPBError
 from ..utils import normalize_to_list
+
+# The separator of the platform: '/', or '\\' on Windows.
+_SEP = str(Path("/"))
 
 
 class ReleasePlan:
@@ -208,14 +210,12 @@ class ReleasePlan:
             logging.info('-- Generate archiving plan from kernel directory(ies):')
 
             kernels_in_dir = []
-            # The separator of the platform: '/', or '\\' on Windows.
-            sep = str(Path("/"))
             for k_dir in self.setup.kernels_directory:
                 logging.info('   %s', k_dir)
 
                 # Without its trailing separators, so that they are not
                 # repeated in the paths.
-                top = k_dir.rstrip(f"/{sep}") or sep
+                top = k_dir.rstrip(f"/{_SEP}") or _SEP
 
                 # The paths are built as text because 'Path' would drop parts
                 # such as './', which changes how they sort.
@@ -224,7 +224,7 @@ class ReleasePlan:
                     # so the list has to be changed in place.
                     dirs[:] = [d for d in dirs if not d.startswith(".")]
                     kernels_in_dir += [
-                        f"{root.rstrip(sep)}{sep}{name}"
+                        f"{root.rstrip(_SEP)}{_SEP}{name}"
                         for name in dirs + files
                         if "." in name and not name.startswith(".")
                     ]
@@ -404,15 +404,25 @@ class ReleasePlan:
         if not self.setup.orbnum_directory or self.setup.args.faucet == "labels":
             return []
 
+        orbnum_dir = self.setup.orbnum_directory
+        try:
+            names = [path.name for path in Path(orbnum_dir).iterdir()]
+        except OSError:
+            # A missing or unreadable directory contributes no files.
+            names = []
+
+        # Built as text, so that the log shows the directory as configured.
+        prefix = orbnum_dir.rstrip(f"/{_SEP}") + _SEP
+
         result = []
-        for orbnum_path in glob.glob(f"{self.setup.orbnum_directory}/*"):
+        for name in names:
+            if name.startswith("."):
+                continue
+
             for orbnum in self.setup.orbnum:
-
-                if re.match(orbnum["pattern"], orbnum_path.split(os.sep)[-1]):
-
-                    logging.warning('-- Plan will include %s', orbnum_path)
-
-                    result.append(orbnum_path.split(os.sep)[-1])
+                if re.match(orbnum["pattern"], name):
+                    logging.warning('-- Plan will include %s', prefix + name)
+                    result.append(name)
 
         return result
 
