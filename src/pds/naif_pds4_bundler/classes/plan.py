@@ -4,6 +4,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import stat
 
 from .exceptions import NPBError
 from ..utils import normalize_to_list
@@ -307,23 +308,22 @@ class ReleasePlan:
 
         mks = normalize_to_list(self.setup.mk_inputs["file"])
         for mk in mks:
-            mk_new_name = mk.split(os.sep)[-1]
+            mk_new_name = Path(mk).name
 
-            # Accept mk as given, or fall back to resolving it against
-            # the current working directory.
-            if os.path.isfile(mk):
-                mk_path = mk
+            # 'os.stat' takes the path as written. 'Path' would drop a
+            # trailing separator, so 'mk.tm/' would pass for a file.
+            try:
+                is_file = stat.S_ISREG(os.stat(mk).st_mode)
+            # The path cannot be looked up, or is not a valid one.
+            except (OSError, ValueError):
+                is_file = False
 
-            else:
-                mk_path = os.getcwd() + os.sep + mk
-
-            if os.path.isfile(mk_path):
-                result.append(mk_new_name)
-
-            else:
+            if not is_file:
                 raise NPBError("Meta-kernel provided via configuration "
                                f"{mk_new_name} does not exist."
                                )
+
+            result.append(mk_new_name)
 
         return result
 

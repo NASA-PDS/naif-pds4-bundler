@@ -1561,10 +1561,6 @@ def test_determine_metakernels_picks_one_strategy(
         pytest.param(
             "mk/sub/maven_v01.tm", ["mk/sub/maven_v01.tm"], ["maven_v01.tm"],
             id="slash-separators",
-            marks=pytest.mark.skipif(
-                sys.platform == "win32",
-                reason="The whole path is returned on Windows.",
-            ),
         ),
     ],
 )
