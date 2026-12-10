@@ -189,7 +189,9 @@ class ReleasePlan:
 
         In labeling mode, with an input kernel provided, that kernel is the
         only candidate and is returned as given. Otherwise, every configured
-        kernels directory is searched recursively and the paths are sorted.
+        kernels directory is searched recursively, following linked
+        directories. Files and directories with a dot in their name are
+        candidates, hidden ones are skipped, and the paths are sorted.
         Any path containing ``.tm`` is dropped as a meta-kernel, so this also
         leaves out kernels under a directory such as ``foo.tmp``.
 
@@ -206,12 +208,26 @@ class ReleasePlan:
             logging.info('-- Generate archiving plan from kernel directory(ies):')
 
             kernels_in_dir = []
+            # The separator of the platform: '/', or '\\' on Windows.
+            sep = str(Path("/"))
             for k_dir in self.setup.kernels_directory:
                 logging.info('   %s', k_dir)
 
-                # "**/*.*" digs into every subdirectory but only picks up files
-                # that have an extension (a dot in the name).
-                kernels_in_dir += glob.glob(f"{k_dir}/**/*.*", recursive=True)
+                # Without its trailing separators, so that they are not
+                # repeated in the paths.
+                top = k_dir.rstrip(f"/{sep}") or sep
+
+                # The paths are built as text because 'Path' would drop parts
+                # such as './', which changes how they sort.
+                for root, dirs, files in os.walk(top, followlinks=True):
+                    # 'os.walk' only enters the directories left in 'dirs',
+                    # so the list has to be changed in place.
+                    dirs[:] = [d for d in dirs if not d.startswith(".")]
+                    kernels_in_dir += [
+                        f"{root.rstrip(sep)}{sep}{name}"
+                        for name in dirs + files
+                        if "." in name and not name.startswith(".")
+                    ]
             #
             # Filter out the meta-kernels from the automatically generated
             # list.

@@ -1279,6 +1279,9 @@ def test_get_candidate_kernels_directory_mode(
     # The paths keep the './' of the configuration, and the sort sees it.
     pytest.param(["m/a", "m/./b"], ["m/a/x.bsp", "m/b/y.bsp"], [],
                  ["m/./b/y.bsp", "m/a/x.bsp"], id="dot_segment_kept"),
+    # Brackets in a directory name are part of the name, not a pattern.
+    pytest.param(["k[1]"], ["k[1]/a.bsp"], [], ["k[1]/a.bsp"],
+                 id="brackets_in_directory_name"),
     pytest.param(
         ["k"], ["elsewhere/s/a.bsp"], [("k/link", "elsewhere")],
         ["k/link/s/a.bsp"], id="linked_directory_followed",
