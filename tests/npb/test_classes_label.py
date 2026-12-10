@@ -636,6 +636,25 @@ class TestWriteLabelLineEndings:
         # The two lines of the value and the closing line stay apart.
         assert Path(label.name).read_bytes() == b"NAME = one\r\ntwo\r\nEND\r\n"
 
+    @pytest.mark.parametrize("label_cls", [PDS3Label, PDS4Label])
+    def test_lf_label_has_no_cr(
+            self, make_label: Callable[[type, bytes], PDSLabel],
+            label_cls: type) -> None:
+        """A label set to end its lines in LF has no CR, even if its template
+        and its field value use CRLF."""
+        # A label with CRLF everywhere in its input, set to be written with
+        # LF. Each PDS version reads its own setting, so both are changed.
+        label = make_label(label_cls, b"NAME = $VALUE\r\nEND\r\n")
+        label._label_fields["VALUE"] = "one\r\ntwo\r\n"
+        label.setup.eol_pds3 = "\n"
+        label.setup.eol_pds4 = "\n"
+
+        # Write the label to disk.
+        label.write_label()
+
+        # Only LF is left at the end of each line.
+        assert Path(label.name).read_bytes() == b"NAME = one\ntwo\nEND\n"
+
 
 # ===========================================================================
 # PDSLabel.compare
