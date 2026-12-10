@@ -616,6 +616,26 @@ class TestWriteLabelLineEndings:
         # Read as bytes, so that the line ends are compared as written.
         assert Path(label.name).read_bytes() == b"NAME = TEST\r\n\r\nEND\r\n"
 
+    @pytest.mark.parametrize("label_cls", [PDS3Label, PDS4Label])
+    @pytest.mark.parametrize("value", [
+        pytest.param("one\ntwo\n", id="lf-value"),
+        pytest.param("one\r\ntwo\r\n", id="crlf-value"),
+    ])
+    def test_multiline_value_lines_end_in_crlf(
+            self, make_label: Callable[[type, bytes], PDSLabel],
+            label_cls: type, value: str) -> None:
+        """A field value that spans several lines, with LF or CRLF breaks, is
+        written with CRLF at the end of every line."""
+        # A label whose field is filled with two lines of text.
+        label = make_label(label_cls, b"NAME = $VALUE\nEND\n")
+        label._label_fields["VALUE"] = value
+
+        # Write the label to disk.
+        label.write_label()
+
+        # The two lines of the value and the closing line stay apart.
+        assert Path(label.name).read_bytes() == b"NAME = one\r\ntwo\r\nEND\r\n"
+
 
 # ===========================================================================
 # PDSLabel.compare
