@@ -4,12 +4,14 @@ Tests for PDSLabel class.
 
 import os
 from pathlib import Path
-from typing import cast, Type
+from typing import Callable, cast, Type
 from unittest.mock import call, mock_open
 
 import pytest
 
 from pds.naif_pds4_bundler.classes.label.label import PDSLabel
+from pds.naif_pds4_bundler.classes.label.pds3_label import PDS3Label
+from pds.naif_pds4_bundler.classes.label.pds4_label import PDS4Label
 
 # Patch targets — resolved to where the names are looked up inside label.py
 _PATCH_ADD_CR = "pds.naif_pds4_bundler.classes.label.label.add_carriage_return"
@@ -557,6 +559,102 @@ class TestPDSLabelWriteLabel:
         mocker.patch.object(Path, "relative_to", return_value=Path("r"))
         label.write_label()
         mock_print.assert_not_called()
+
+
+# ===========================================================================
+# PDSLabel.write_label -- line endings of the written file
+# ===========================================================================
+
+class TestWriteLabelLineEndings:
+    """Checks the exact bytes that write_label() puts on disk."""
+
+    @pytest.fixture
+    def make_label(self, label_test_helpers,
+                   tmp_path: Path) -> Callable[[type, bytes], PDSLabel]:
+        """Return a function that builds a label ready to be written."""
+
+        def _make_label(label_cls: type, template: bytes) -> PDSLabel:
+            # Both PDS versions end their lines in CRLF. The writer does not
+            # read 'pds_version', so the PDS4 settings serve for both.
+            setup = label_test_helpers.make_setup_pds4(
+                staging_directory=str(tmp_path), eol_pds3="\r\n")
+            setup.args.silent = True
+
+            # The label is written next to this product, inside 'tmp_path'.
+            product = label_test_helpers.make_product()
+            product.path = str(tmp_path / "product.tab")
+            product.setup = setup
+
+            # Saved as bytes, so that no platform changes its line ends.
+            template_path = tmp_path / "template"
+            template_path.write_bytes(template)
+
+            label = label_cls(product)
+            label._template = str(template_path)
+            label._label_fields["VALUE"] = "TEST"
+
+            return label
+
+        return _make_label
+
+    @pytest.mark.parametrize("label_cls", [PDS3Label, PDS4Label])
+    @pytest.mark.parametrize("template", [
+        pytest.param(b"NAME = $VALUE   \n\nEND\n", id="lf-template"),
+        pytest.param(b"NAME = $VALUE   \r\n\r\nEND\r\n", id="crlf-template"),
+    ])
+    def test_every_line_ends_in_crlf(
+            self, make_label: Callable[[type, bytes], PDSLabel],
+            label_cls: type, template: bytes) -> None:
+        """A PDS3 or PDS4 label ends every line in CRLF, whether its template
+        uses LF or CRLF, and drops the spaces at the end of a line."""
+        # A label whose template has a field followed by spaces, an empty
+        # line and a closing line.
+        label = make_label(label_cls, template)
+
+        # Write the label to disk.
+        label.write_label()
+
+        # Read as bytes, so that the line ends are compared as written.
+        assert Path(label.name).read_bytes() == b"NAME = TEST\r\n\r\nEND\r\n"
+
+    @pytest.mark.parametrize("label_cls", [PDS3Label, PDS4Label])
+    @pytest.mark.parametrize("value", [
+        pytest.param("one\ntwo\n", id="lf-value"),
+        pytest.param("one\r\ntwo\r\n", id="crlf-value"),
+    ])
+    def test_multiline_value_lines_end_in_crlf(
+            self, make_label: Callable[[type, bytes], PDSLabel],
+            label_cls: type, value: str) -> None:
+        """A field value of several lines that ends with a line break, using LF
+        or CRLF, is written with CRLF at the end of every line."""
+        # A label whose field is filled with two lines of text.
+        label = make_label(label_cls, b"NAME = $VALUE\nEND\n")
+        label._label_fields["VALUE"] = value
+
+        # Write the label to disk.
+        label.write_label()
+
+        # The two lines of the value and the closing line stay apart.
+        assert Path(label.name).read_bytes() == b"NAME = one\r\ntwo\r\nEND\r\n"
+
+    @pytest.mark.parametrize("label_cls", [PDS3Label, PDS4Label])
+    def test_lf_label_has_no_cr(
+            self, make_label: Callable[[type, bytes], PDSLabel],
+            label_cls: type) -> None:
+        """A label set to end its lines in LF has no CR, even if its template
+        and its field value use CRLF."""
+        # A label with CRLF everywhere in its input, set to be written with
+        # LF. Each PDS version reads its own setting, so both are changed.
+        label = make_label(label_cls, b"NAME = $VALUE\r\nEND\r\n")
+        label._label_fields["VALUE"] = "one\r\ntwo\r\n"
+        label.setup.eol_pds3 = "\n"
+        label.setup.eol_pds4 = "\n"
+
+        # Write the label to disk.
+        label.write_label()
+
+        # Only LF is left at the end of each line.
+        assert Path(label.name).read_bytes() == b"NAME = one\ntwo\nEND\n"
 
 
 # ===========================================================================

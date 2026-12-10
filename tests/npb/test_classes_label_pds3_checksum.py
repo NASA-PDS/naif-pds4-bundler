@@ -282,7 +282,7 @@ class TestChecksumPDS3LabelIntegration:
         # Make staging_directory point at our staging dir so write_label
         # can call Path(label_name).relative_to(setup.staging_directory).
         setup.staging_directory = str(staging_dir)
-        setup.eol_pds3 = "\r\n"   # use LF for easier cross-platform assertions
+        setup.eol_pds3 = "\r\n"   # CRLF, as 'Setup' sets it for PDS3 labels.
 
         product = _make_product(staging_dir)
 
@@ -300,6 +300,8 @@ class TestChecksumPDS3LabelIntegration:
     # ------------------------------------------------------------------
 
     def test_label_file_is_created(self, env):
+        """The label is written with every line padded to the record
+        length of 80 bytes, CRLF included."""
         setup = env["setup"]
         product = env["product"]
 
@@ -308,9 +310,6 @@ class TestChecksumPDS3LabelIntegration:
         ChecksumPDS3Label(product).write_label()
 
         assert env["label_path"].exists()
-
-        with open(env["label_path"], "rt", encoding="utf-8", newline='') as f:
-            written_label = f.read()
 
         expected_label = (
             'PDS_VERSION_ID        = PDS3                                                  \r\n'
@@ -358,7 +357,9 @@ class TestChecksumPDS3LabelIntegration:
             '                                                                              \r\n'
             'END                                                                           \r\n')
 
-        assert written_label == expected_label
+        # Compared as bytes, so that padding and line ends are checked as
+        # they are on disk.
+        assert env["label_path"].read_bytes() == expected_label.encode("utf-8")
 
     def test_write_label_emits_trailing_blank_log(self, env, caplog):
         """Contrast case for SpiceKernelPDS3Label's suppression test: this
