@@ -618,8 +618,9 @@ def _ek_fetch_row_value(selidx, row, element):
         if len(result) >= 2:
             value, is_null = result[0], result[-1]
             if not is_null:
-                # Assume integer is already in ET or SCLK
-                # For now, treat as ET - proper SCLK conversion would need spacecraft ID
+                # Assume integer is already in ET or SCLK(To be added)
+                # For now, treat as ET
+                # TODO add proper SCLK conversion - proper SCLK conversion would need spacecraft ID
                 return float(value)
     except spiceypy.exceptions.SpiceyError:
         pass  # Not an integer column, try next type
