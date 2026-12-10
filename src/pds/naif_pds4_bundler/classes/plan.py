@@ -1,13 +1,16 @@
 """Implementation of the Release Plan class.
 """
-import glob
 import logging
 import os
 from pathlib import Path
 import re
+import stat
 
 from .exceptions import NPBError
 from ..utils import normalize_to_list
+
+# The separator of the platform: '/', or '\\' on Windows.
+_SEP = str(Path("/"))
 
 
 class ReleasePlan:
@@ -189,7 +192,9 @@ class ReleasePlan:
 
         In labeling mode, with an input kernel provided, that kernel is the
         only candidate and is returned as given. Otherwise, every configured
-        kernels directory is searched recursively and the paths are sorted.
+        kernels directory is searched recursively, following linked
+        directories. Files and directories with a dot in their name are
+        candidates, hidden ones are skipped, and the paths are sorted.
         Any path containing ``.tm`` is dropped as a meta-kernel, so this also
         leaves out kernels under a directory such as ``foo.tmp``.
 
@@ -209,9 +214,21 @@ class ReleasePlan:
             for k_dir in self.setup.kernels_directory:
                 logging.info('   %s', k_dir)
 
-                # "**/*.*" digs into every subdirectory but only picks up files
-                # that have an extension (a dot in the name).
-                kernels_in_dir += glob.glob(f"{k_dir}/**/*.*", recursive=True)
+                # Without its trailing separators, so that they are not
+                # repeated in the paths.
+                top = k_dir.rstrip(f"/{_SEP}") or _SEP
+
+                # The paths are built as text because 'Path' would drop parts
+                # such as './', which changes how they sort.
+                for root, dirs, files in os.walk(top, followlinks=True):
+                    # 'os.walk' only enters the directories left in 'dirs',
+                    # so the list has to be changed in place.
+                    dirs[:] = [d for d in dirs if not d.startswith(".")]
+                    kernels_in_dir += [
+                        f"{root.rstrip(_SEP)}{_SEP}{name}"
+                        for name in dirs + files
+                        if "." in name and not name.startswith(".")
+                    ]
             #
             # Filter out the meta-kernels from the automatically generated
             # list.
@@ -291,23 +308,22 @@ class ReleasePlan:
 
         mks = normalize_to_list(self.setup.mk_inputs["file"])
         for mk in mks:
-            mk_new_name = mk.split(os.sep)[-1]
+            mk_new_name = Path(mk).name
 
-            # Accept mk as given, or fall back to resolving it against
-            # the current working directory.
-            if os.path.isfile(mk):
-                mk_path = mk
+            # 'os.stat' takes the path as written. 'Path' would drop a
+            # trailing separator, so 'mk.tm/' would pass for a file.
+            try:
+                is_file = stat.S_ISREG(os.stat(mk).st_mode)
+            # The path cannot be looked up, or is not a valid one.
+            except (OSError, ValueError):
+                is_file = False
 
-            else:
-                mk_path = os.getcwd() + os.sep + mk
-
-            if os.path.isfile(mk_path):
-                result.append(mk_new_name)
-
-            else:
+            if not is_file:
                 raise NPBError("Meta-kernel provided via configuration "
                                f"{mk_new_name} does not exist."
                                )
+
+            result.append(mk_new_name)
 
         return result
 
@@ -388,15 +404,25 @@ class ReleasePlan:
         if not self.setup.orbnum_directory or self.setup.args.faucet == "labels":
             return []
 
+        orbnum_dir = self.setup.orbnum_directory
+        try:
+            names = [path.name for path in Path(orbnum_dir).iterdir()]
+        except OSError:
+            # A missing or unreadable directory contributes no files.
+            names = []
+
+        # Built as text, so that the log shows the directory as configured.
+        prefix = orbnum_dir.rstrip(f"/{_SEP}") + _SEP
+
         result = []
-        for orbnum_path in glob.glob(f"{self.setup.orbnum_directory}/*"):
+        for name in names:
+            if name.startswith("."):
+                continue
+
             for orbnum in self.setup.orbnum:
-
-                if re.match(orbnum["pattern"], orbnum_path.split(os.sep)[-1]):
-
-                    logging.warning('-- Plan will include %s', orbnum_path)
-
-                    result.append(orbnum_path.split(os.sep)[-1])
+                if re.match(orbnum["pattern"], name):
+                    logging.warning('-- Plan will include %s', prefix + name)
+                    result.append(name)
 
         return result
 

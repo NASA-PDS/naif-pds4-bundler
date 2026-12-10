@@ -8,6 +8,7 @@ so individual tests only override what is relevant to them.
 import logging
 import os
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 from unittest.mock import call
 
@@ -1262,6 +1263,64 @@ def test_get_candidate_kernels_directory_mode(
     assert relative_result == expected
 
 
+@pytest.mark.parametrize("kernels_dirs, files, links, expected", [
+    pytest.param(
+        ["k", "j"],
+        ["k/a.bsp", "k/.hidden.bsp", "k/.hdir/b.bsp", "k/d.x/c.bsp",
+         "k/noext", "k/m.tm", "k/e.tmp/f.bsp", "j/g.bsp"],
+        [],
+        ["j/g.bsp", "k/a.bsp", "k/d.x", "k/d.x/c.bsp"],
+        id="hidden_dotted_and_tm_entries_in_two_directories",
+    ),
+    pytest.param(["k/"], ["k/s/a.bsp"], [], ["k/s/a.bsp"],
+                 id="trailing_slash"),
+    pytest.param(["k//"], ["k/s/a.bsp"], [], ["k/s/a.bsp"],
+                 id="double_trailing_slash"),
+    # The paths keep the './' of the configuration, and the sort sees it.
+    pytest.param(["m/a", "m/./b"], ["m/a/x.bsp", "m/b/y.bsp"], [],
+                 ["m/./b/y.bsp", "m/a/x.bsp"], id="dot_segment_kept"),
+    # Brackets in a directory name are part of the name, not a pattern.
+    pytest.param(["k[1]"], ["k[1]/a.bsp"], [], ["k[1]/a.bsp"],
+                 id="brackets_in_directory_name"),
+    pytest.param(
+        ["k"], ["elsewhere/s/a.bsp"], [("k/link", "elsewhere")],
+        ["k/link/s/a.bsp"], id="linked_directory_followed",
+        marks=pytest.mark.skipif(
+            sys.platform == "win32",
+            reason="Creating links needs special permission.",
+        ),
+    ),
+])
+def test_get_candidate_kernels_paths_and_order(
+        tmp_path: Path, kernels_dirs: list, files: list, links: list,
+        expected: list) -> None:
+    """The candidates are the visible entries with a dot in their name, as
+    paths built from the configured directories and sorted as text. Linked
+    directories are searched too."""
+    # Create the files and links, then configure the kernels directories. They
+    # are joined as text because 'Path' would remove the trailing slashes and
+    # the './' that some cases are about.
+    for name in files:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).touch()
+    for link, target in links:
+        (tmp_path / link).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / link).symlink_to(tmp_path / target)
+    setup = make_setup(
+        tmp_path,
+        kernels_directory=[f"{tmp_path}/{d}" for d in kernels_dirs],
+    )
+    rp = make_release_plan(setup)
+
+    # Search the directories.
+    result = rp._get_candidate_kernels()
+
+    # Compare relative paths with '/' so the expected values work everywhere.
+    prefix = f"{tmp_path.as_posix()}/"
+    relative = [p.replace(os.sep, "/").removeprefix(prefix) for p in result]
+    assert relative == expected
+
+
 # ---------------------------------------------------------------------------
 # 2. Labels mode:
 #    The input file is the only candidate, with no globbing and no filtering.
@@ -1499,6 +1558,10 @@ def test_determine_metakernels_picks_one_strategy(
             f"mk{os.sep}maven_v01.tm", ["mk/maven_v01.tm"], ["maven_v01.tm"],
             id="directory-part-dropped",
         ),
+        pytest.param(
+            "mk/sub/maven_v01.tm", ["mk/sub/maven_v01.tm"], ["maven_v01.tm"],
+            id="slash-separators",
+        ),
     ],
 )
 def test_metakernel_from_config_returns_file_names(
@@ -1509,7 +1572,7 @@ def test_metakernel_from_config_returns_file_names(
     # directory where the files are created.
     monkeypatch.chdir(tmp_path)
     for name in created:
-        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).touch()
     rp = make_release_plan(make_setup(tmp_path, mk_inputs={"file": given}))
 
@@ -1528,6 +1591,13 @@ def test_metakernel_from_config_returns_file_names(
             ["maven_v01.tm", "maven_v02.tm"], ["maven_v01.tm"], "maven_v02.tm",
             id="second-one-missing",
         ),
+        pytest.param(
+            ["mk/maven_v01.tm"], [], "maven_v01.tm", id="missing-with-directory",
+        ),
+        # Longer than any file system accepts for a name.
+        pytest.param(
+            ["a" * 300 + ".tm"], [], "a" * 300 + ".tm", id="name-too-long",
+        ),
     ],
 )
 def test_metakernel_from_config_missing_file_raises(
@@ -1545,6 +1615,32 @@ def test_metakernel_from_config_missing_file_raises(
     # The message names the file that was not found, not the first one.
     assert str(error.value) == (
         f"Meta-kernel provided via configuration {missing} does not exist."
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows treats trailing separators differently.")
+@pytest.mark.parametrize("given", [
+    pytest.param("maven_v01.tm/", id="trailing-slash"),
+    pytest.param("maven_v01.tm/.", id="trailing-slash-dot"),
+])
+def test_metakernel_from_config_file_used_as_directory_raises(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: str) -> None:
+    """A path that treats an existing meta-kernel as a directory raises
+    'NPBError'."""
+    # The file exists, so only what follows its name makes the path invalid.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "maven_v01.tm").touch()
+    rp = make_release_plan(make_setup(tmp_path, mk_inputs={"file": given}))
+
+    # Read the configured meta-kernel.
+    with pytest.raises(NPBError) as error:
+        rp._metakernel_from_config()
+
+    # Only the start of the message is fixed. The name in it comes from the
+    # invalid path.
+    assert str(error.value).startswith(
+        "Meta-kernel provided via configuration"
     )
 
 
@@ -1634,6 +1730,104 @@ def test_metakernel_inferred_from_bundle_name_without_version_raises(
 
     with pytest.raises(IndexError):
         rp._metakernel_inferred_from_bundle(["a.bsp"], [r"maven\.tm"])
+
+
+# ---------------------------------------------------------------------------
+# 4. _collect_orbnum_files:
+#    every visible entry of the ORBNUM directory that matches a pattern.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("given, logged", [
+    pytest.param("orb", "orb", id="plain"),
+    pytest.param("orb/", "orb", id="trailing-slash"),
+    pytest.param("orb//", "orb", id="double-trailing-slash"),
+    pytest.param("./orb", "./orb", id="dot-segment-kept"),
+])
+def test_collect_orbnum_files_names_order_and_logs(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture, given: str, logged: str) -> None:
+    """Matching files and directories are returned by name in listing order,
+    without hidden or nested entries, and each one is logged with the
+    configured directory."""
+    # The pattern also matches the hidden and the nested file, so only the way
+    # the directory is listed can keep them out.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "orb" / "sub.orb").mkdir(parents=True)
+    (tmp_path / "orb" / ".hidden.orb").touch()
+    (tmp_path / "orb" / "sub.orb" / "nested.orb").touch()
+    for name in ["c.orb", "a.orb", "b.orb"]:
+        (tmp_path / "orb" / name).touch()
+    setup = make_setup(
+        tmp_path, orbnum_directory=given, orbnum=[{"pattern": r".*\.orb"}]
+    )
+    rp = make_release_plan(setup)
+
+    # Collect the ORBNUM files.
+    with caplog.at_level(logging.WARNING):
+        result = rp._collect_orbnum_files()
+
+    # The expected order is whatever the file system lists, not alphabetical.
+    listed = [n for n in os.listdir(tmp_path / "orb") if n != ".hidden.orb"]
+    assert result == listed
+    assert [r.getMessage() for r in caplog.records] == [
+        f"-- Plan will include {logged}{os.sep}{name}" for name in listed
+    ]
+
+
+@pytest.mark.parametrize("given", [
+    pytest.param("missing", id="missing-directory"),
+    pytest.param("file.orb", id="not-a-directory"),
+])
+def test_collect_orbnum_files_without_a_directory_returns_nothing(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: str) -> None:
+    """A configured ORBNUM directory that is missing, or is a file, gives an
+    empty list."""
+    # 'file.orb' is a file, used by the case where it stands for a directory.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "file.orb").touch()
+    setup = make_setup(
+        tmp_path, orbnum_directory=given, orbnum=[{"pattern": r".*\.orb"}]
+    )
+    rp = make_release_plan(setup)
+
+    # Collect the ORBNUM files.
+    result = rp._collect_orbnum_files()
+
+    # Nothing is collected and no error is raised.
+    assert result == []
+
+
+# ---------------------------------------------------------------------------
+# 5. Plan file content:
+#    only file names are written, whatever directory they come from.
+# ---------------------------------------------------------------------------
+
+def test_write_plan_file_holds_only_file_names(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Kernels, meta-kernels and ORBNUM files are written to the plan by name,
+    one per line and in that order, wherever they come from."""
+    # Put one file of each kind in its own directory.
+    monkeypatch.chdir(tmp_path)
+    for name in ["kernels/spk/maven_sc_rec_200101_200201_v01.bsp",
+                 "mk/maven_v01.tm", "orb/maven.orb"]:
+        (tmp_path / name).parent.mkdir(parents=True)
+        (tmp_path / name).touch()
+    setup = make_setup(
+        tmp_path,
+        kernels_directory=[str(tmp_path / "kernels")],
+        mk_inputs={"file": str(tmp_path / "mk" / "maven_v01.tm")},
+        orbnum_directory="orb",
+        orbnum=[{"pattern": r".*\.orb"}],
+    )
+    rp = make_release_plan(setup)
+
+    # Write the plan.
+    rp.write_plan()
+
+    # The whole content is compared, so no directory or separator can slip in.
+    assert plan_path(setup).read_text(encoding="utf-8") == (
+        "maven_sc_rec_200101_200201_v01.bsp\nmaven_v01.tm\nmaven.orb\n"
+    )
 
 
 # ---------------------------------------------------------------------------
