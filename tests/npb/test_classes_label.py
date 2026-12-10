@@ -574,7 +574,8 @@ class TestWriteLabelLineEndings:
         """Return a function that builds a label ready to be written."""
 
         def _make_label(label_cls: type, template: bytes) -> PDSLabel:
-            # Both PDS versions end their lines in CRLF.
+            # Both PDS versions end their lines in CRLF. The writer does not
+            # read 'pds_version', so the PDS4 settings serve for both.
             setup = label_test_helpers.make_setup_pds4(
                 staging_directory=str(tmp_path), eol_pds3="\r\n")
             setup.args.silent = True
@@ -624,8 +625,8 @@ class TestWriteLabelLineEndings:
     def test_multiline_value_lines_end_in_crlf(
             self, make_label: Callable[[type, bytes], PDSLabel],
             label_cls: type, value: str) -> None:
-        """A field value that spans several lines, with LF or CRLF breaks, is
-        written with CRLF at the end of every line."""
+        """A field value of several lines that ends with a line break, using LF
+        or CRLF, is written with CRLF at the end of every line."""
         # A label whose field is filled with two lines of text.
         label = make_label(label_cls, b"NAME = $VALUE\nEND\n")
         label._label_fields["VALUE"] = value
