@@ -1,7 +1,6 @@
 """Implementation of the SPICE kernel file product class."""
 import logging
 import os
-import shutil
 
 import spiceypy
 
@@ -16,9 +15,9 @@ from ...utils import get_mission_and_observer_and_target
 from ...utils import is_binary_kernel
 from ...utils import pck_coverage
 from ...utils import product_mapping
-from ...utils import safe_make_directory
 from ...utils import spk_coverage
 from ...utils import spice_exception_handler
+from ...utils.staging import stage_kernel
 
 
 class SpiceKernelProduct(Product):
@@ -51,74 +50,11 @@ class SpiceKernelProduct(Product):
 
         product_path = self.collection_path + os.sep + self.type + os.sep
 
-        #
-        # We generate the kernel directory if not present
-        #
-        safe_make_directory(product_path)
-
-        #
-        # We copy the kernel to the staging directory. If multiple directories
-        # are provided, the first one is used.
-        #
-        logging.info('-- Copy %s to staging directory.', self.name)
-
-        if not os.path.isfile(product_path + self.name):
-            origin_path = ""
-            for directory in self.setup.kernels_directory:
-                file = [
-                    os.path.join(root, ker)
-                    for root, dirs, files in os.walk(directory)
-                    for ker in files
-                    if name == ker
-                ]
-
-                #
-                # If the file exists save the path and escape the loop.
-                #
-                if file:
-                    origin_path = file[0]
-                    break
-
-            #
-            # If after the first loop the file is not present we do another
-            # loop to see if the file needs mapping.
-            #
-            if not origin_path:
-                for directory in self.setup.kernels_directory:
-                    file = [
-                        os.path.join(root, ker)
-                        for root, dirs, files in os.walk(directory)
-                        for ker in files
-                        if product_mapping(self.name, self.setup) == ker
-                    ]
-
-                    if file:
-                        origin_path = file[0]
-
-                        logging.info(
-                            '-- Mapping %s with %s',
-                            product_mapping(self.name, self.setup), self.name)
-
-                        break
-
-            #
-            # If after the two loops the file is not present raise an error.
-            #
-            if not origin_path:
-                raise NPBError(f"{self.name} not present in {directory}.")
-
-            shutil.copy2(origin_path, product_path + os.sep + self.name)
-
-        else:
-            # Even though it is not a 'new' product, the file is present in
-            # the staging area because it was generated in a prior run, so
-            # do not change the new_product value (keep it True).
-            logging.warning('     %s already present in staging directory.', self.name)
-
-        #
-        # We update the path after having copied the kernel.
-        #
-        self.path = product_path + self.name
+        # Copy the kernel into its type directory in the staging area. It stays
+        # a new product even if an earlier run had already staged it.
+        self.path, _ = stage_kernel(
+            self.name, self.setup.kernels_directory, product_path,
+            mapping_lookup=lambda kernel: product_mapping(kernel, self.setup))
 
         self.coverage()
         self.description = self.read_description()
