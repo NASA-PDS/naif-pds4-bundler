@@ -313,7 +313,7 @@ class TestProductComputeChecksum:
         checksum = product._compute_checksum()
 
         # Verification: same value as an independent hashlib computation.
-        assert checksum == hashlib.md5(b'readme').hexdigest()
+        assert checksum == hashlib.md5(b'readme', usedforsecurity=False).hexdigest()
 
 
 class StubHookProduct(Product):
@@ -449,7 +449,7 @@ class TestProductDeriveFileAttributes:
         product.derive_file_attributes()
 
         # Verification: the stored checksum is the real md5 of the content.
-        assert product.checksum == hashlib.md5(b'readme').hexdigest()
+        assert product.checksum == hashlib.md5(b'readme', usedforsecurity=False).hexdigest()
 
     def test_derive_file_attributes_raises_file_not_found_before_checksum(
             self, mocker, tmp_path) -> None:
