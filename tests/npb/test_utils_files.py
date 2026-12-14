@@ -1356,6 +1356,29 @@ def test_type_to_extension_object(kern, expected):
     assert files.extension_to_type(mock_kernel) == expected
 
 # ----------------------------------------------------------------------------
+# files.is_binary_kernel test
+# ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name, expected", [
+    ("fake_kernel.bsp", True),
+    ("FAKE_KERNEL.BSP", True),
+    ("fake.v2.bc", True),
+    ("fake_kernel.tls", False),
+    (".bsp", False),
+])
+def test_is_binary_kernel(name: str, expected: bool) -> None:
+    """A kernel is binary when its extension starts with 'b'.
+
+    The extension is read from the last suffix of the name, ignoring case,
+    so dots in the stem do not matter. A name that is only an extension,
+    like '.bsp', has no suffix and is not binary.
+    """
+    # The extension alone decides, whatever the rest of the name looks like.
+    result = files.is_binary_kernel(name)
+
+    assert result is expected
+
+# ----------------------------------------------------------------------------
 # files.type_to_pds3_type test
 # ----------------------------------------------------------------------------
 
