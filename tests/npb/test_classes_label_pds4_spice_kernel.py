@@ -32,7 +32,7 @@ def helpers(base_helpers: SimpleNamespace) -> SimpleNamespace:
 
         Reuses ``base_helpers.make_setup`` as-is and wraps
         ``base_helpers.make_product`` to add the SPICE-kernel-specific fields
-        (missions/observers/targets, file_format, type, description and
+        (missions/observers/targets, type, description and
         Z-suffixed coverage) and the on-disk <staging>/<type>/<name> layout.
 
         :param base_helpers: generic Setup/base-product factories from conftest
@@ -59,7 +59,6 @@ def helpers(base_helpers: SimpleNamespace) -> SimpleNamespace:
         product.targets = ['Mars']
 
         # SPICE-kernel specific fields copied by SpiceKernelPDS4Label.
-        product.file_format = 'Binary'
         product.start_time = '2024-01-01T00:00:00Z'
         product.stop_time = '2024-01-31T23:59:59Z'
         product.type = kernel_type
@@ -126,7 +125,8 @@ class TestSpiceKernelPDS4Label:
             'urn:nasa:pds:maven_spice:spice_kernels:spk_maven_orbit_v01.bsp')
         assert label._label_fields["PRODUCT_VID"] == '1.0'
 
-        # Check that the file format is copied verbatim from product.file_format.
+        # Check that the file format is derived from the extension of
+        # product.name, which is a binary kernel.
         assert label._label_fields["FILE_FORMAT"] == 'Binary'
 
         # Check that the time coverage is copied from product.start_time and
@@ -209,13 +209,42 @@ class TestSpiceKernelPDS4Label:
         # The kernel type identifier must be the upper-cased product type.
         assert label._label_fields["KERNEL_TYPE_ID"] == expected_kernel_type_id
 
+    @pytest.mark.parametrize('name, expected_file_format', [
+        ('maven_orbit_v01.bsp', 'Binary'),
+        ('maven_orbit_v01.bc', 'Binary'),
+        ('maven_orbit_v01.bds', 'Binary'),
+        ('maven_orbit_v01.BSP', 'Binary'),
+        ('maven_orbit_v01.tls', 'Character'),
+        ('maven_orbit_v01.ten', 'Character'),
+        ('maven_orbit_v01.ti', 'Character')])
+    def test_file_format_is_derived_from_the_extension(
+            self, tmp_path: Path, helpers: SimpleNamespace, name: str,
+            expected_file_format: str) -> None:
+        """The file format is 'Binary' if the extension starts with 'b'.
+
+        The check ignores the case of the extension, and any other kernel is
+        labeled as 'Character'.
+        """
+        # Build the setup and a product whose name is the only thing that
+        # tells what kind of kernel it is.
+        setup = helpers.make_setup()
+        staging = tmp_path / 'staging'
+        staging.mkdir(parents=True, exist_ok=True)
+        product = helpers.make_product(staging, name=name)
+        product.setup = setup
+
+        # Build the label.
+        label = SpiceKernelPDS4Label(product)
+
+        # The format was worked out from the extension of the name.
+        assert label._label_fields["FILE_FORMAT"] == expected_file_format
+
     @pytest.mark.parametrize(
         'product_attribute, value, label_attribute', [
             ('lid', '', 'PRODUCT_LID'),
             ('vid', 'not-a-valid-version', 'PRODUCT_VID'),
             ('start_time', 'not-a-valid-start-time', 'START_TIME'),
             ('stop_time', '', 'STOP_TIME'),
-            ('file_format', 'not-a-real-format', 'FILE_FORMAT'),
             ('name', 'no_extension_name', 'FILE_NAME'),
             ('description', '', 'SPICE_KERNEL_DESCRIPTION')])
     def test_product_values_are_copied_without_validation(

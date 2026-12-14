@@ -44,12 +44,9 @@ def _make_product(kernel_type="SPK"):
     """Minimal mock for the *product* object."""
     product = MagicMock()
     product.name = "fake_kernel.bsp"
-    product.file_format = "BINARY"
     product.start_time = "2000-001T00:00:00Z"
     product.stop_time = "2001-001T00:00:00Z"
     product.type = kernel_type
-    product.record_type = "FIXED_LENGTH"
-    product.record_bytes = 1024
     product.description = "A fake SPICE kernel used for unit testing purposes only."
     product.maklabel_options = ["opt_a"]
     product.path = "/fake/path/fake_kernel.bsp"
@@ -116,14 +113,45 @@ class TestSpiceKernelPDS3LabelInit:
         assert "template_product_spice_kernel.lbl" in label._template
 
     def test_basic_attributes_set(self):
+        """The name, times and kernel type are copied from the product."""
         product = _make_product("spk")
         label = _build_label(product)
         assert label._label_fields["FILE_NAME"] == f'"{product.name}"'
-        assert label._label_fields["INTERCHANGE_FORMAT"] == product.file_format
-        assert label._label_fields["RECORD_BYTES"] == product.record_bytes
         assert "Z" not in label._label_fields["START_TIME"]
         assert "Z" not in label._label_fields["STOP_TIME"]
         assert label._label_fields["KERNEL_TYPE_ID"] == "SPK"
+
+    @pytest.mark.parametrize(
+        "name, interchange_format, record_type, record_bytes", [
+            ("fake_kernel.bsp", "BINARY", "FIXED_LENGTH", "1024"),
+            ("fake_kernel.bc", "BINARY", "FIXED_LENGTH", "1024"),
+            ("fake_kernel.bds", "BINARY", "FIXED_LENGTH", "1024"),
+            ("fake_kernel.BSP", "BINARY", "FIXED_LENGTH", "1024"),
+            ("fake_kernel.tls", "ASCII", "STREAM", '"N/A"'),
+            ("fake_kernel.ten", "ASCII", "STREAM", '"N/A"'),
+            ("fake_kernel.tf", "ASCII", "STREAM", '"N/A"')])
+    def test_record_fields_are_derived_from_the_extension(
+            self, name: str, interchange_format: str, record_type: str,
+            record_bytes: str) -> None:
+        """The label describes the kernel by the extension of its name.
+
+        An extension starting with 'b', in any case, gives a binary kernel
+        with fixed length records of 1024 bytes. Any other extension gives
+        an ASCII kernel with stream records and a quoted 'N/A' as bytes.
+        """
+        # The product only has a name, so the extension is the one thing
+        # that can tell the label what kind of kernel it is.
+        product = _make_product()
+        product.name = name
+
+        # Build the label.
+        label = _build_label(product)
+
+        # The three fields were worked out from the extension.
+        fields = label._label_fields
+        assert (fields["INTERCHANGE_FORMAT"], fields["RECORD_TYPE"],
+                fields["RECORD_BYTES"]) == (
+                    interchange_format, record_type, record_bytes)
 
     def test_maklabel_defaults_applied(self):
         """Template-level defaults from pds3_mission_template are set on the label."""
