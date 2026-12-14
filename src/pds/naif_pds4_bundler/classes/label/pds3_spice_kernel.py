@@ -14,6 +14,13 @@ from ...utils import (
 # PDS3 string values keep their double quotes inside the label.
 _NOT_APPLICABLE = '"N/A"'
 
+# Fields whose quotes are removed, with the value each one keeps quoted.
+_QUOTE_STRIPPED_FIELDS = {
+    "TARGET_NAME": None,
+    "PRODUCT_VERSION_TYPE": None,
+    "PLATFORM_OR_MOUNTING_NAME": _NOT_APPLICABLE,
+}
+
 
 def _strip_quotes(value: str, keep: str | None = None) -> str:
     """Remove the double quotes around a label value.
@@ -85,22 +92,12 @@ class SpiceKernelPDS3Label(PDS3Label):
                 self._label_fields[maklabel_key] = maklabel_val
 
         #
-        # Remove the quotes from the target name and product version type.
+        # Remove the quotes from the fields that are stored without them.
         #
-        if ("TARGET_NAME" in self._label_fields
-                and  '"' in self._label_fields["TARGET_NAME"]):
-            self._label_fields["TARGET_NAME"] = self._label_fields["TARGET_NAME"].split('"')[1]
-
-        if ("PRODUCT_VERSION_TYPE" in self._label_fields
-                and '"' in self._label_fields["PRODUCT_VERSION_TYPE"]):
-            self._label_fields["PRODUCT_VERSION_TYPE"] = self._label_fields["PRODUCT_VERSION_TYPE"].split('"')[1]
-
-        if ("PLATFORM_OR_MOUNTING_NAME" in self._label_fields
-            and '"' in self._label_fields["PLATFORM_OR_MOUNTING_NAME"]
-                and self._label_fields["PLATFORM_OR_MOUNTING_NAME"]
-                != _NOT_APPLICABLE):
-            self._label_fields["PLATFORM_OR_MOUNTING_NAME"] = self._label_fields[
-                "PLATFORM_OR_MOUNTING_NAME"].split('"')[1]
+        for field, keep in _QUOTE_STRIPPED_FIELDS.items():
+            if field in self._label_fields:
+                self._label_fields[field] = _strip_quotes(
+                    self._label_fields[field], keep)
 
     @spice_exception_handler
     def set_sclk_times(self, product, system="UTC"):
