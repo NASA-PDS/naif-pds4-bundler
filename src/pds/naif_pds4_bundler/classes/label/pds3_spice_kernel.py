@@ -6,6 +6,7 @@ from .pds3_label import PDS3Label
 from ...utils import (
     ck_coverage,
     format_multiple_values,
+    is_binary_kernel,
     spice_exception_handler,
     type_to_pds3_type,
 )
@@ -30,9 +31,7 @@ class SpiceKernelPDS3Label(PDS3Label):
         self._template = self._resolve_template(
             "template_product_spice_kernel.lbl")
 
-        # A kernel is binary when its extension starts with 'b'.
-        extension = product.name.split(".")[-1]
-        if extension[0].lower() == "b":
+        if is_binary_kernel(product.name):
             interchange_format, record_type, record_bytes = (
                 "BINARY", "FIXED_LENGTH", "1024")
         else:

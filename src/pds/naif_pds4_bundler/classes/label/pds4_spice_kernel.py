@@ -1,6 +1,7 @@
 """Implementation of the PDS4 version of a label for SPICE kernel files.
 """
 from .pds4_label import PDS4Label
+from ...utils import is_binary_kernel
 
 
 class SpiceKernelPDS4Label(PDS4Label):
@@ -25,10 +26,8 @@ class SpiceKernelPDS4Label(PDS4Label):
         #
         self._label_fields["FILE_NAME"] = product.name
         self._label_fields["PRODUCT_LID"] = self.product.lid
-        # A kernel is binary when its extension starts with 'b'.
-        extension = product.name.split(".")[-1]
         self._label_fields["FILE_FORMAT"] = (
-            "Binary" if extension[0].lower() == "b" else "Character")
+            "Binary" if is_binary_kernel(product.name) else "Character")
         self._label_fields["START_TIME"] = product.start_time
         self._label_fields["STOP_TIME"] = product.stop_time
         self._label_fields["KERNEL_TYPE_ID"] = product.type.upper()

@@ -13,6 +13,7 @@ from ...utils import dsk_coverage
 from ...utils import extension_to_type
 from ...utils import extract_comment
 from ...utils import get_mission_and_observer_and_target
+from ...utils import is_binary_kernel
 from ...utils import pck_coverage
 from ...utils import product_mapping
 from ...utils import safe_make_directory
@@ -359,7 +360,7 @@ class SpiceKernelProduct(Product):
                 f'{self.label.name} does not exist.'
             )
 
-        if self.name.split(".")[-1][0].lower() == "b":
+        if is_binary_kernel(self.name):
             self._insert_binary_label()
         else:
             self._insert_text_label()
