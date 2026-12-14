@@ -6,7 +6,10 @@ import pytest
 from spiceypy.utils.exceptions import SpiceyPyError
 
 from pds.naif_pds4_bundler.classes.exceptions import NPBError
-from pds.naif_pds4_bundler.classes.label.pds3_spice_kernel import SpiceKernelPDS3Label
+from pds.naif_pds4_bundler.classes.label.pds3_spice_kernel import (
+    SpiceKernelPDS3Label,
+    _strip_quotes,
+)
 
 # ---------------------------------------------------------------------------
 # Patch target strings (adjust if the real package path differs)
@@ -382,4 +385,32 @@ class TestSpiceKernelPDS3LabelFormatDescription:
         It is formatted straight from the class, without building a label.
         """
         result = SpiceKernelPDS3Label.format_description(description)
+        assert result == expected
+
+
+# ===========================================================================
+# _strip_quotes
+# ===========================================================================
+
+class TestStripQuotes:
+    """Tests for _strip_quotes (pure string logic)."""
+
+    @pytest.mark.parametrize("value, keep, expected", [
+        pytest.param('"MARS"', None, 'MARS', id="quoted"),
+        pytest.param('"A" and "B"', None, 'A', id="several-pairs"),
+        pytest.param('MARS', None, 'MARS', id="no-quotes"),
+        pytest.param('abc"def', None, 'def', id="single-quote"),
+        pytest.param('"N/A"', None, 'N/A', id="n-a-without-exception"),
+        pytest.param('"N/A"', '"N/A"', '"N/A"', id="n-a-with-exception"),
+        pytest.param('"ODY"', '"N/A"', 'ODY', id="other-value-with-exception"),
+    ])
+    def test_strip_quotes(self, value, keep, expected):
+        """The text between the first two quotes is kept.
+
+        A value without quotes, or one equal to 'keep', is left as it is.
+        """
+        # Strip the quotes, with 'keep' as the value that must stay quoted
+        result = _strip_quotes(value, keep)
+
+        # Only the text inside the first pair of quotes is left
         assert result == expected

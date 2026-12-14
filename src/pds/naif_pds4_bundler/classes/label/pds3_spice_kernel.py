@@ -15,6 +15,17 @@ from ...utils import (
 _NOT_APPLICABLE = '"N/A"'
 
 
+def _strip_quotes(value: str, keep: str | None = None) -> str:
+    """Remove the double quotes around a label value.
+
+    The text between the first two quotes is returned. A value without
+    quotes, or one equal to 'keep', is returned as it is.
+    """
+    if value == keep or '"' not in value:
+        return value
+    return value.split('"')[1]
+
+
 class SpiceKernelPDS3Label(PDS3Label):
     """Class to generate a PDS3 SPICE Kernel Label.
 
