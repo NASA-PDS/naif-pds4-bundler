@@ -121,15 +121,17 @@ class SpiceKernelPDS3Label(PDS3Label):
 
         self._label_fields["NAIF_INSTRUMENT_ID"] = format_multiple_values(naif_instrument_id)
 
-    def format_description(self, description):
-        """Format the SPICE kernel description appropriately.
+    @staticmethod
+    def format_description(description: str) -> str:
+        """Wrap the kernel description so it fits in the label.
 
-        The first line goes from character 33 to 78.
-        Successive lines go from character  1 to 78.
-        Last line has a blank space after the full stop.
+        The first line starts at column 33, right after the keyword, and
+        the next ones start at column 1. Words are never cut, and no line
+        goes past column 76, except the last one: it ends with a space and
+        a closing double quote, so it can reach column 78.
 
-        :return: Formatted label description
-        :rtype: str
+        :param description: Kernel description.
+        :return: Description value as it goes in the label.
         """
         description = description.split()
 

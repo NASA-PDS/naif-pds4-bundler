@@ -374,6 +374,12 @@ class TestSpiceKernelPDS3LabelFormatDescription:
          '6xy 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2\n'
          '3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0. "\n')
     ])
-    def test_starts_with_opening_quote(self, bare_label, description, expected):
-        result = bare_label.format_description(description)
+    def test_starts_with_opening_quote(self, description, expected):
+        """The description is wrapped to fit the label width.
+
+        The text is split on whitespace into lines that fit in the label.
+        The value is closed with a space, a double quote and a new line.
+        It is formatted straight from the class, without building a label.
+        """
+        result = SpiceKernelPDS3Label.format_description(description)
         assert result == expected
