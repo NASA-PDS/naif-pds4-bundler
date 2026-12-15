@@ -168,6 +168,19 @@ def extension_to_type(kernel):
     return kernel_type
 
 
+def is_binary_kernel(name: str) -> bool:
+    """Tell whether a SPICE kernel file name is a binary kernel.
+
+    SPICE binary kernels have an extension that starts with ``b`` (``.bsp``,
+    ``.bc``, ``.bpc``, ``.bds``...), and the text ones do not (``.tls``,
+    ``.ti``, ``.tf``...). The check is case insensitive.
+
+    :param name: SPICE kernel file name
+    :return: True if the kernel is binary, False if it is a text kernel
+    """
+    return Path(name).suffix.lower().startswith(".b")
+
+
 def type_to_pds3_type(kernel):
     """Given a SPICE kernel provide the PDS3 SPICE kernel type.
 

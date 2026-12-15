@@ -13,6 +13,7 @@ from ...utils import add_crs_to_file
 from ...utils import archive_subdirectory
 from ...utils import check_eol
 from ...utils import get_latest_kernel
+from ...utils import get_mission_and_observer_and_target
 from ...utils import safe_make_directory
 from ...utils import spk_coverage
 from ...utils import utf8len
@@ -22,22 +23,20 @@ class OrbnumFileProduct(Product):
     """Class that represents an OrbNum file.
 
     :param setup:                    NPB execution setup object
-    :param run_state:                State of the current pipeline execution
     :param name:                     OrbNum file path
     :param collection:               Miscellaneous Collection that contains the
                                      OrbNum file product
     :param spice_kernels_collection: SPICE Kernel Collection
     """
 
-    def __init__(self, setup, run_state, name: str, collection,
+    def __init__(self, setup, name: str, collection,
                  spice_kernels_collection) -> None:
         """Constructor."""
+        super().__init__(setup)
+
         self.collection = collection
         self.kernels_collection = spice_kernels_collection
-        self.setup = setup
         self.name = name
-        self.extension = name.split(".")[-1].strip()
-        self.path = setup.orbnum_directory
 
         # The orbnum files are staged under "extras" (PDS3) or "miscellaneous"
         # (PDS4), in an "orbnum" directory.
@@ -46,6 +45,10 @@ class OrbnumFileProduct(Product):
             + archive_subdirectory("orbnum", setup.pds_version)
         )
         product_path = self.collection_path + os.sep + "orbnum" + os.sep
+
+        # The file is copied from the orbnum directory in the configuration
+        # and from then on lives in the staging directory.
+        self.path = product_path + self.name
 
         #
         # Map the orbnum file with its configuration.
@@ -77,9 +80,9 @@ class OrbnumFileProduct(Product):
 
         if not os.path.isfile(product_path + self.name):
             shutil.copy2(
-                self.path + os.sep + self.name, product_path + os.sep + self.name
+                setup.orbnum_directory + os.sep + self.name,
+                product_path + os.sep + self.name
             )
-            self.new_product = True
         else:
             logging.warning('     %s already present in staging directory.',
                             self.name)
@@ -95,11 +98,6 @@ class OrbnumFileProduct(Product):
                 add_crs_to_file(
                     product_path + os.sep + self.name, self.setup.eol
                 )
-
-        #
-        # We update the path after having copied the kernel.
-        #
-        self.path = product_path + self.name
 
         #
         # We obtain the parameters required to fill the label.
@@ -128,7 +126,13 @@ class OrbnumFileProduct(Product):
             # Extract the required information from the kernel list read from
             # configuration for the product.
             #
-            (missions, observers, targets) = self.collection.get_mission_and_observer_and_target(self.name)
+            (missions, observers, targets) = get_mission_and_observer_and_target(
+                self.setup.kernel_list_config,
+                self.name,
+                mission_name=self.setup.mission_name,
+                observer=self.setup.observer,
+                target=self.setup.target,
+            )
 
             self.missions = missions
             self.targets = targets
@@ -141,7 +145,7 @@ class OrbnumFileProduct(Product):
             if "target" in self._orbnum_type:
                 self.targets = [self._orbnum_type["target"]]
 
-        super().__init__(run_state)
+        self.derive_file_attributes()
 
     def set_product_lid(self) -> None:
         """Set the Product LID."""

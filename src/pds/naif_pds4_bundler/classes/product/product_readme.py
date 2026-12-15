@@ -14,16 +14,16 @@ class ReadmeProduct(Product):
     """Class to generate the Readme Product.
 
     :param setup:  NPB execution setup object
-    :param run_state: State of the current pipeline execution
     :param bundle: Bundle that contains the Readme Product
     """
 
-    def __init__(self, setup, run_state, bundle) -> None:
+    def __init__(self, setup, bundle) -> None:
         """Constructor."""
+        super().__init__(setup)
+
         self.name = "readme.txt"
         self.bundle = bundle
         self.path = setup.staging_directory + os.sep + self.name
-        self.setup = setup
         self.vid = bundle.vid
         # TODO: Verify if this attribute is required.
         # Create an attribute named "collection", with an attribute "name".
@@ -41,7 +41,6 @@ class ReadmeProduct(Product):
         else:
             logging.info("-- Generating readme file...")
             self._write_product()
-            self.new_product = True
 
             #
             # If the product is generated we define a checksum attribute for
@@ -49,7 +48,7 @@ class ReadmeProduct(Product):
             #
             self.bundle.checksum = md5(self.path)
 
-        super().__init__(run_state)
+        self.derive_file_attributes()
 
         logging.info("")
 

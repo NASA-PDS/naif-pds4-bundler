@@ -5,6 +5,7 @@ import os
 import re
 from contextlib import ExitStack
 from pathlib import Path
+from typing import Optional
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -12,7 +13,7 @@ from spiceypy.utils.exceptions import SpiceyPyError
 
 from pds.naif_pds4_bundler.classes.product.product_metakernel import MetaKernelProduct
 from pds.naif_pds4_bundler.classes.exceptions import NPBError
-from pds.naif_pds4_bundler.classes.run_state import RunState
+
 
 # ---------------------------------------------------------------------------
 # Module path used to target patches
@@ -114,18 +115,24 @@ def make_setup(
     return setup
 
 
-def make_collection(missions=None, observers=None, targets=None):
+def make_collection():
     """Return a minimal mock SPICE Kernels Collection object."""
-    collection = MagicMock()
-    collection.get_mission_and_observer_and_target.return_value = (
-        missions or ["InSight"],
-        observers or ["INSIGHT"],
-        targets or ["MARS"],
-    )
-    return collection
+    return MagicMock()
 
 
-def base_init_patches():
+@pytest.fixture(autouse=True)
+def mock_mission_observer_target():
+    """Replace the configuration lookup of missions, observers and targets."""
+    # Every product built in this module runs the lookup, so it is replaced
+    # for all the tests and not one by one
+    with patch(
+        f"{_MODULE}.get_mission_and_observer_and_target",
+        return_value=(["InSight"], ["INSIGHT"], ["MARS"]),
+    ) as lookup:
+        yield lookup
+
+
+def base_init_patches(fake_product_init):
     """Return a fresh list of patches that isolate ``__init__`` collaborators.
 
     Every test that constructs a real ``MetaKernelProduct`` needs the same heavy
@@ -144,7 +151,9 @@ def base_init_patches():
         patch(f"{_MODULE}.MetaKernelProduct.coverage"),
         patch(f"{_MODULE}.MetaKernelProduct.compare"),
         patch(f"{_MODULE}.shutil.copy2"),
-        patch(f"{_MODULE}.Product.__init__", return_value=None),
+        patch(f"{_MODULE}.Product.__init__", autospec=True,
+              side_effect=fake_product_init),
+        patch(f"{_MODULE}.Product.derive_file_attributes"),
     ]
 
 
@@ -154,6 +163,7 @@ def base_init_patches():
 
 def build_product(
     tmp_path,
+    fake_product_init,
     name="insight_v01.tm",
     pds_version="4",
     user_input=False,
@@ -197,9 +207,9 @@ def build_product(
         kernel_arg = name
 
     with ExitStack() as stack:
-        for p in base_init_patches():
+        for p in base_init_patches(fake_product_init):
             stack.enter_context(p)
-        product = MetaKernelProduct(setup, RunState(), kernel_arg, collection, user_input=user_input)
+        product = MetaKernelProduct(setup, kernel_arg, collection, user_input=user_input)
 
     return product, setup, collection
 
@@ -232,7 +242,8 @@ class TestMetaKernelProductInit:
         )
         return staging, bundle, work, templates
 
-    def _make_product(self, tmp_path, name="insight_v01.tm", pds_version="4",
+    def _make_product(self, tmp_path, fake_product_init,
+                      name="insight_v01.tm", pds_version="4",
                       mk_list=None, extra_setup_attrs=None,
                       extra_patches=None):
         """Build a MetaKernelProduct, optionally mutating setup after make_setup.
@@ -259,11 +270,12 @@ class TestMetaKernelProductInit:
                 target = getattr(target, parent)
             setattr(target, attr_name, value)
         collection = make_collection()
-        all_patches = base_init_patches() + (extra_patches or [])
+        all_patches = (base_init_patches(fake_product_init)
+                       + (extra_patches or []))
         with ExitStack() as stack:
             for p in all_patches:
                 stack.enter_context(p)
-            product = MetaKernelProduct(setup, RunState(), name, collection)
+            product = MetaKernelProduct(setup, name, collection)
         return product, setup
 
     @pytest.mark.parametrize("pds_version, subdir, kernelpath", [
@@ -271,18 +283,22 @@ class TestMetaKernelProductInit:
         ("3", "extras", "./data"),
     ])
     def test_collection_path_and_kernelpath_by_pds_version(
-            self, tmp_path, pds_version, subdir, kernelpath):
-        product, setup, _ = build_product(tmp_path, pds_version=pds_version)
+            self, tmp_path, pds_version, subdir, kernelpath, fake_product_init):
+        product, setup, _ = build_product(
+            tmp_path, fake_product_init, pds_version=pds_version)
         assert product.collection_path == os.path.join(setup.staging_directory, subdir) + os.sep
         assert product.KERNELPATH == kernelpath
 
-    def test_name_and_version_parsed_from_kernel_arg(self, tmp_path):
-        product, _, _ = build_product(tmp_path, name="insight_v01.tm")
+    def test_name_and_version_parsed_from_kernel_arg(
+            self, tmp_path, fake_product_init):
+        product, _, _ = build_product(
+            tmp_path, fake_product_init, name="insight_v01.tm")
         assert product.name == "insight_v01.tm"
         assert product.version == "01"
 
-    def test_setup_attributes_copied_to_product(self, tmp_path):
-        product, setup, _ = build_product(tmp_path)
+    def test_setup_attributes_copied_to_product(
+            self, tmp_path, fake_product_init):
+        product, setup, _ = build_product(tmp_path, fake_product_init)
         assert product.AUTHOR == setup.producer_name
         assert product.SPICE_NAME == setup.spice_name
         assert product.INSTITUTION == setup.institution
@@ -290,15 +306,16 @@ class TestMetaKernelProductInit:
         assert product.new_product is True
         assert product.PDS4_MISSION_NAME == setup.mission_name
 
-    def test_pds4_mission_name_with_one_secondary_mission(self, tmp_path):
+    def test_pds4_mission_name_with_one_secondary_mission(
+            self, tmp_path, fake_product_init):
         # Re-add secondary_missions as a real list of one entry.
         product, _ = self._make_product(
-            tmp_path,
+            tmp_path, fake_product_init,
             extra_setup_attrs={"secondary_missions": ["MEX"]},
         )
         assert product.PDS4_MISSION_NAME == "InSight and MEX"
 
-    def test_user_input_true_copies_file(self, tmp_path):
+    def test_user_input_true_copies_file(self, tmp_path, fake_product_init):
         staging, bundle, work, templates = self._setup_dirs(tmp_path)
         src = str(tmp_path / "insight_v01.tm")
         Path(src).write_text("KPL/MK\n", encoding="utf-8")
@@ -308,33 +325,35 @@ class TestMetaKernelProductInit:
         collection = make_collection()
 
         with ExitStack() as stack:
-            for p in base_init_patches():
+            for p in base_init_patches(fake_product_init):
                 stack.enter_context(p)
             # Shadow the default copy2 patch with a mock we can assert on.
             mock_copy = stack.enter_context(patch(f"{_MODULE}.shutil.copy2"))
-            MetaKernelProduct(setup, RunState(),
+            MetaKernelProduct(setup,
                               src, collection, user_input=True)
 
         mock_copy.assert_called_once()
 
-    def test_user_input_false_calls_write_product(self, tmp_path):
+    def test_user_input_false_calls_write_product(
+            self, tmp_path, fake_product_init):
         staging, bundle, work, templates = self._setup_dirs(tmp_path)
         setup = make_setup(staging_directory=staging, bundle_directory=bundle,
                            working_directory=work, templates_directory=templates)
         collection = make_collection()
 
         with ExitStack() as stack:
-            for p in base_init_patches():
+            for p in base_init_patches(fake_product_init):
                 stack.enter_context(p)
             # Shadow the default write_product patch with a mock we can assert on.
             mock_write = stack.enter_context(
                 patch(f"{_MODULE}.MetaKernelProduct.write_product")
             )
-            MetaKernelProduct(setup, RunState(), "insight_v01.tm", collection, user_input=False)
+            MetaKernelProduct(setup, "insight_v01.tm", collection, user_input=False)
 
         mock_write.assert_called_once()
 
-    def test_init_end_to_end_renders_metakernel_to_disk(self, tmp_path):
+    def test_init_end_to_end_renders_metakernel_to_disk(
+            self, tmp_path, fake_product_init):
         # Integration-style smoke test: unlike the other __init__ tests, this
         # one does NOT stub write_product, so __init__ actually renders the MK
         # template to a real file on disk.
@@ -352,10 +371,12 @@ class TestMetaKernelProductInit:
             patch(f"{_MODULE}.current_date", return_value="2024-01-01"),
             patch(f"{_MODULE}.mk_to_list", return_value=[]),
             patch(f"{_MODULE}.MetaKernelProduct.coverage"),
-            patch(f"{_MODULE}.Product.__init__", return_value=None),
+            patch(f"{_MODULE}.Product.__init__", autospec=True,
+                  side_effect=fake_product_init),
+            patch(f"{_MODULE}.Product.derive_file_attributes"),
             patch(f"{_MODULE}.get_latest_kernel", return_value=[]),
         ):
-            product = MetaKernelProduct(setup, RunState(),
+            product = MetaKernelProduct(setup,
                                         "insight_v01.tm", collection)
 
         # The rendered file exists in the staging mk directory and starts with
@@ -374,10 +395,11 @@ class TestMetaKernelProductInit:
         (True, True),
         (False, False)
     ])
-    def test_diff_flag_controls_compare_call(self, tmp_path, diff, expect_compare):
+    def test_diff_flag_controls_compare_call(
+            self, tmp_path, diff, expect_compare, fake_product_init):
         compare_mock = MagicMock()
         self._make_product(
-            tmp_path,
+            tmp_path, fake_product_init,
             extra_setup_attrs={"args.diff": diff},
             extra_patches=[patch(f"{_MODULE}.MetaKernelProduct.compare", compare_mock)],
         )
@@ -399,10 +421,9 @@ class TestMetaKernelProductInit:
 
         with (patch(f"{_MODULE}.safe_make_directory"),
               patch(f"{_MODULE}.current_date", return_value="2024-01-01")):
-            run_state = RunState()
             with pytest.raises(NPBError,
                                match="Meta-kernel insight_v01.tm has not been matched in configuration."):
-                MetaKernelProduct(setup, run_state,
+                MetaKernelProduct(setup,
                                   "insight_v01.tm", collection)
 
     @pytest.mark.parametrize("mk_list", [
@@ -468,10 +489,9 @@ class TestMetaKernelProductInit:
 
         with (patch(f"{_MODULE}.safe_make_directory"),
               patch(f"{_MODULE}.current_date", return_value="2024-01-01")):
-            run_state = RunState()
             with pytest.raises(NPBError,
                                match="Meta-kernel insight_v01.tm has not been matched in configuration."):
-                MetaKernelProduct(setup, run_state,
+                MetaKernelProduct(setup,
                                   "insight_v01.tm", collection)
 
     def test_metak_matching_propagates_unrelated_exception(self, tmp_path):
@@ -490,30 +510,53 @@ class TestMetaKernelProductInit:
               patch(f"{_MODULE}.current_date", return_value="2024-01-01"),
               patch(f"{_MODULE}.match_patterns", side_effect=AttributeError("boom"))):
 
-            run_state = RunState()
             with pytest.raises(AttributeError, match="boom"):
-                MetaKernelProduct(setup, run_state,
+                MetaKernelProduct(setup,
                                   "insight_v01.tm", collection)
 
-    def test_collection_metakernel_set_from_mk_to_list(self, tmp_path):
+    def test_collection_metakernel_set_from_mk_to_list(
+            self, tmp_path, fake_product_init):
         kernel_list = ["naif0012.tls", "insight_v01.bsp"]
         # The extra patch shadows the base mk_to_list patch so the product
         # receives kernel_list instead of the default empty list.
         product, _ = self._make_product(
-            tmp_path,
+            tmp_path, fake_product_init,
             extra_patches=[
                 patch(f"{_MODULE}.mk_to_list", return_value=kernel_list),
             ],
         )
         assert product.collection_metakernel == kernel_list
 
-    def test_missions_observers_targets_stored_from_collection(self, tmp_path):
-        product, _, _ = build_product(tmp_path)
+    def test_missions_observers_targets_stored_from_lookup(
+            self, tmp_path, fake_product_init):
+        product, _, _ = build_product(tmp_path, fake_product_init)
         assert product.missions == ["InSight"]
         assert product.observers == ["INSIGHT"]
         assert product.targets == ["MARS"]
 
-    def test_list_name_pattern_flattened_into_patterns(self, tmp_path):
+    def test_missions_observers_targets_looked_up_with_own_setup(
+            self, tmp_path, fake_product_init, mock_mission_observer_target):
+        """The lookup gets the kernel list configuration and the mission
+        defaults of the product's own setup, plus the meta-kernel name.
+        """
+        # The same meta-kernel name is used to build the product and in the
+        # call that is expected
+        name = "insight_v01.tm"
+
+        # Build the product, the lookup is the one replaced by the fixture
+        _, setup, _ = build_product(tmp_path, fake_product_init, name=name)
+
+        # The lookup was called once, with the values from the product's setup
+        mock_mission_observer_target.assert_called_once_with(
+            setup.kernel_list_config,
+            name,
+            mission_name=setup.mission_name,
+            observer=setup.observer,
+            target=setup.target,
+        )
+
+    def test_list_name_pattern_flattened_into_patterns(
+            self, tmp_path, fake_product_init):
         # when the "pattern" value in a metak["name"] entry is a list
         # (multiple sub-patterns), the list is extended into patterns with +=.
         list_mk_list = [{
@@ -522,10 +565,12 @@ class TestMetaKernelProductInit:
             "grammar": {"pattern": ["naif0012.tls"]},
             "metadata": {"description": "Test.", "data": ""},
         }]
-        product, _ = self._make_product(tmp_path, mk_list=list_mk_list)
+        product, _ = self._make_product(
+            tmp_path, fake_product_init, mk_list=list_mk_list)
         assert product.version == "01"
 
-    def test_yearly_mk_sets_year_and_uppercase_year_attributes(self, tmp_path):
+    def test_yearly_mk_sets_year_and_uppercase_year_attributes(
+            self, tmp_path, fake_product_init):
         # when the MK template contains $YEAR and the filename
         # encodes the year, self.year and self.YEAR are set accordingly.
         yearly_mk_list = [{
@@ -539,7 +584,7 @@ class TestMetaKernelProductInit:
         }]
         yearly_pattern = r"insight_\d{4}_v\d+\.tm"
         product, _ = self._make_product(
-            tmp_path,
+            tmp_path, fake_product_init,
             name="insight_2021_v01.tm",
             mk_list=yearly_mk_list,
             extra_setup_attrs={
@@ -559,11 +604,12 @@ class TestMetaKernelProductInit:
     # two or more secondary missions
     # ------------------------------------------------------------------
 
-    def test_pds4_mission_name_with_multiple_secondary_missions(self, tmp_path):
+    def test_pds4_mission_name_with_multiple_secondary_missions(
+            self, tmp_path, fake_product_init):
         # when secondary_missions has 2+ entries the mission text is built in a
         # for-loop: non-last entries get ", " appended and the last gets "and ".
         product, _ = self._make_product(
-            tmp_path,
+            tmp_path, fake_product_init,
             extra_setup_attrs={"secondary_missions": ["X", "MEX"]},
         )
         assert product.PDS4_MISSION_NAME == "InSight, X, and MEX"
@@ -572,7 +618,8 @@ class TestMetaKernelProductInit:
     # creation_date_time present on setup → used for MK date
     # ------------------------------------------------------------------
 
-    def test_mk_creation_date_uses_creation_date_time_when_set(self, tmp_path):
+    def test_mk_creation_date_uses_creation_date_time_when_set(
+            self, tmp_path, fake_product_init):
         # when setup.creation_date_time is set, current_date is called with it
         # as the date= keyword argument rather than the no-arg form.
         #
@@ -582,7 +629,7 @@ class TestMetaKernelProductInit:
         # returns the same value either way.
         current_date_mock = MagicMock(return_value="2024-01-01")
         product, _ = self._make_product(
-            tmp_path,
+            tmp_path, fake_product_init,
             extra_setup_attrs={"creation_date_time": "2023-06-15T00:00:00"},
             extra_patches=[patch(f"{_MODULE}.current_date", current_date_mock)],
         )
@@ -596,7 +643,7 @@ class TestMetaKernelProductInit:
     # ------------------------------------------------------------------
 
     def test_check_version_called_when_increment_and_mk_setup_present(
-            self, tmp_path):
+            self, tmp_path, fake_product_init):
         # when setup.increment is True AND setup has a mk_setup
         # attribute, check_version() is invoked on the product.
         staging, bundle, work, templates = self._setup_dirs(tmp_path)
@@ -616,10 +663,12 @@ class TestMetaKernelProductInit:
             patch(f"{_MODULE}.mk_to_list", return_value=[]),
             patch(f"{_MODULE}.MetaKernelProduct.write_product"),
             patch(f"{_MODULE}.MetaKernelProduct.coverage"),
-            patch(f"{_MODULE}.Product.__init__", return_value=None),
+            patch(f"{_MODULE}.Product.__init__", autospec=True,
+                  side_effect=fake_product_init),
+            patch(f"{_MODULE}.Product.derive_file_attributes"),
             patch(f"{_MODULE}.MetaKernelProduct.check_version") as mock_check_version,
         ):
-            MetaKernelProduct(setup, RunState(), "insight_v01.tm", collection)
+            MetaKernelProduct(setup, "insight_v01.tm", collection)
 
         mock_check_version.assert_called_once()
 
@@ -627,7 +676,8 @@ class TestMetaKernelProductInit:
     # output file already exists → overwrite warning logged
     # ------------------------------------------------------------------
 
-    def test_existing_mk_file_logs_overwrite_warning(self, tmp_path, caplog):
+    def test_existing_mk_file_logs_overwrite_warning(
+            self, tmp_path, caplog, fake_product_init):
         # when the computed output path already exists, three distinct warning
         # messages are logged before write_product is called.
         staging = str(tmp_path / "staging")
@@ -637,7 +687,7 @@ class TestMetaKernelProductInit:
         (mk_dir / "insight_v01.tm").write_text("KPL/MK\n", encoding="utf-8")
 
         with caplog.at_level(logging.INFO):
-            self._make_product(tmp_path)
+            self._make_product(tmp_path, fake_product_init)
 
         # The "Labeling meta-kernel..." message and its leading blank line moved
         # to the pipeline along with label construction, so they're not logged
@@ -1644,7 +1694,8 @@ class TestMetaKernelProductWriteProduct:
         assert not self._bundle_path_in_calls(mock_glk, bundle_kernels_path), \
             f"Non-existent path {bundle_kernels_path} should NOT be in calls"
 
-    def test_kernel_only_in_bundle_included_in_mk_pds4(self, tmp_path):
+    def test_kernel_only_in_bundle_included_in_mk_pds4(
+            self, tmp_path, fake_product_init):
         """Integration test: kernel only in bundle (not staging/previous MK) is found and included."""
         staging = str(tmp_path / "staging")
         bundle = str(tmp_path / "bundle")
@@ -1705,9 +1756,11 @@ class TestMetaKernelProductWriteProduct:
             patch(f"{_MODULE}.current_date", return_value="2024-01-01"),
             patch(f"{_MODULE}.mk_to_list", return_value=[]),
             patch(f"{_MODULE}.MetaKernelProduct.coverage"),
-            patch(f"{_MODULE}.Product.__init__", return_value=None),
+            patch(f"{_MODULE}.Product.__init__", autospec=True,
+                  side_effect=fake_product_init),
+            patch(f"{_MODULE}.Product.derive_file_attributes"),
         ):
-            MetaKernelProduct(setup, RunState(), "insight_v01.tm", collection)
+            MetaKernelProduct(setup, "insight_v01.tm", collection)
 
         # Read the generated MK and verify the bundle kernel was included
         mk_path = os.path.join(mk_staging_dir, "insight_v01.tm")
@@ -2145,6 +2198,50 @@ class TestMetaKernelProductCoverage:
                    side_effect=SpiceyPyError("SPICE(BADTIMESTRING)")):
             with pytest.raises(NPBError):
                 product.coverage()
+
+    @pytest.mark.parametrize("year, mk_kernels, conversions", [
+        pytest.param(
+            None, ["insight_cru_ops_v01.bsp"], [SpiceyPyError("fail")],
+            id="collection-kernel-time"),
+        pytest.param(
+            "2019", ["insight_cru_ops_v01.bsp"],
+            [0.0, 1.0, SpiceyPyError("fail")],
+            id="yearly-mission-start"),
+        pytest.param(
+            "2019", [], [SpiceyPyError("fail")],
+            id="yearly-times-from-configuration"),
+        pytest.param(
+            None, ["insight_cru_ops_v01.bsp"],
+            [0.0, 1.0, SpiceyPyError("fail")],
+            id="final-reformat"),
+    ])
+    def test_coverage_conversion_error_raises_npberror(
+            self, lsk: None, year: Optional[str], mk_kernels: list,
+            conversions: list) -> None:
+        """A SpiceyPyError from any UTC to ET conversion of the coverage is
+        raised as an NPBError that keeps it as its cause."""
+        # A meta-kernel whose only possible coverage kernel is in the
+        # collection; the year and the listed kernels pick the path taken
+        product = self._make_stub(
+            make_setup(),
+            collection=self._make_collection_with_kernel(
+                "insight_cru_ops_v01.bsp",
+                "2019-01-01T00:00:00Z", "2019-12-01T00:00:00Z"),
+            collection_metakernel=mk_kernels,
+            year=year,
+        )
+        product.mk_setup = {
+            "coverage_kernels": {"pattern": [r"insight_cru_ops_v\d+\.bsp"]}
+        }
+
+        # Determine the coverage; the conversions before the failing one
+        # return plain ET values
+        with patch(f"{_MODULE}.utc_to_et", side_effect=conversions), \
+             pytest.raises(NPBError) as error:
+            product.coverage()
+
+        # The NPBError comes from the injected SPICE error
+        assert error.value.__cause__ is conversions[-1]
 
     def test_coverage_kernel_not_in_collection_missing_file_logs_warning(
             self, lsk, tmp_path, caplog):

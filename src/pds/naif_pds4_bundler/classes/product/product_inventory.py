@@ -11,12 +11,12 @@ class InventoryProduct(Product):
     """Class that defines a Collection Inventory product.
 
     :param setup:      NPB execution setup object
-    :param run_state:  State of the current pipeline execution
     :param collection: Collection that the inventory product belongs to
     """
 
-    def __init__(self, setup, run_state, collection) -> None:
+    def __init__(self, setup, collection) -> None:
         """Constructor."""
+        super().__init__(setup)
 
         self.collection = collection
         self.column_bytes = []
@@ -24,17 +24,17 @@ class InventoryProduct(Product):
         self.file_types = []
         self.rows = 0
         self.row_bytes = 0
-        self.setup = setup
+
+        # Previous inventory file, empty when there is none. It is set
+        # before _set_location() because that is where PDS4 looks for it,
+        # and write_product() reads it through compare().
+        self.path_current = ""
 
         self._set_location()
 
-        #
-        # Kernels are already generated products but Inventories are not.
-        #
         self.write_product()
-        self.new_product = True
 
-        super().__init__(run_state)
+        self.derive_file_attributes()
 
         # Labeling used to happen here (PDS3/PDS4 label picked and built), and
         # so did the PDS3 dsindex-file copy below it. Both moved out:

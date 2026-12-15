@@ -30,17 +30,19 @@ from contextlib import ExitStack
 import logging
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import DEFAULT, MagicMock, call, patch
 
 import pytest
 
-from pds.naif_pds4_bundler.pipeline.npb import run_pipeline
+from pds.naif_pds4_bundler.pipeline.npb import _write_label, run_pipeline
 from pds.naif_pds4_bundler.classes.exceptions import NPBError, NPBInternalError
+from pds.naif_pds4_bundler.classes.run_state import RunState
 from pds.naif_pds4_bundler.utils import files
 from pds.naif_pds4_bundler.utils.types.datatypes import PipelineArgs
 
 # Imported to create specified mocks that pass isinstance checks in Phase 12.
 from pds.naif_pds4_bundler.classes.product.product_metakernel import MetaKernelProduct
+from pds.naif_pds4_bundler.classes.product.product_spiceds import SpicedsProduct
 
 class _StubChecksum:
     # Standalone test double for ChecksumProduct (lines 443-444 coverage).
@@ -126,6 +128,10 @@ def _args(**overrides) -> PipelineArgs:
     return PipelineArgs(**defaults)
 
 
+# Where the mocked release plan says it writes the plan.
+PLAN_PATH = Path('/work/maven_release_01.plan')
+
+
 def _configure_pds4_defaults(m: SimpleNamespace) -> None:
     """Set mock defaults that let a full PDS4 run complete without errors."""
     setup = m.Setup.return_value
@@ -137,6 +143,7 @@ def _configure_pds4_defaults(m: SimpleNamespace) -> None:
     release_plan = m.ReleasePlan.return_value
     release_plan.kernel_list = []
     release_plan.write_plan.return_value = True
+    release_plan.plan_path = PLAN_PATH
 
     k_list = m.KernelList.return_value
     k_list.kernel_list = []
@@ -158,6 +165,55 @@ def _configure_pds4_defaults(m: SimpleNamespace) -> None:
     bundle.history = {}
 
     m.isdir.return_value = True
+
+
+def _forward(source: MagicMock, target: MagicMock,
+             products: list | None = None) -> None:
+    """Make ``source`` report each of its calls to ``target`` as well.
+
+    With ``products``, only the calls whose first argument is one of them are
+    reported. The mock still returns its own ``return_value``.
+    """
+    def report(*args, **kwargs):
+        if products is None or args[0] in products:
+            target(*args, **kwargs)
+        return DEFAULT
+
+    source.side_effect = report
+
+
+def _record_checksum_sequence(mocks: SimpleNamespace, checksums: dict,
+                              collections: dict, label: MagicMock) -> MagicMock:
+    """Record the calls that build and add the checksums in one ordered list.
+
+    Returns a parent mock whose ``mock_calls`` keeps the order of the
+    'generate' and 'set_coverage' calls of the checksums, of the 'add' and
+    'set_collection_vid' calls of the collections, and of 'register_product'
+    and the label class. Only the calls made with a checksum are kept, so the
+    inventories and the readme do not show up.
+
+    :param mocks: Pipeline mocks.
+    :param checksums: Checksum mocks, by the name they are recorded under.
+    :param collections: Collection mocks, by the name they are recorded under.
+    :param label: Label class mock that labels the checksums.
+    """
+    parent = MagicMock()
+    products = list(checksums.values())
+
+    for name, checksum in checksums.items():
+        _forward(checksum.generate, getattr(parent, name).generate)
+        _forward(checksum.set_coverage, getattr(parent, name).set_coverage)
+
+    for name, collection in collections.items():
+        _forward(collection.add, getattr(parent, name).add, products)
+        _forward(collection.set_collection_vid,
+                 getattr(parent, name).set_collection_vid)
+
+    _forward(mocks.RunState.return_value.register_product,
+             parent.register_product, products)
+    _forward(label, parent.label, products)
+
+    return parent
 
 
 # ---------------------------------------------------------------------------
@@ -201,6 +257,32 @@ def mocks_no_mk():
         m.MetaKernelProduct = MetaKernelProduct
         _configure_pds4_defaults(m)
         yield m
+
+
+class TestWriteLabel:
+    """Tests for the _write_label helper."""
+
+    @pytest.fixture
+    def written(self):
+        product = MagicMock()
+        run_state = MagicMock()
+        label_cls = MagicMock()
+        _write_label(run_state, product, label_cls)
+        return SimpleNamespace(product=product, run_state=run_state,
+                               label_cls=label_cls)
+
+    def test_label_is_built_from_the_product(self, written):
+        written.label_cls.assert_called_once_with(written.product)
+
+    def test_label_is_assigned_to_the_product(self, written):
+        assert written.product.label is written.label_cls.return_value
+
+    def test_label_is_written_once(self, written):
+        written.label_cls.return_value.write_label.assert_called_once_with()
+
+    def test_returned_path_is_registered(self, written):
+        written.run_state.register_label_file.assert_called_once_with(
+            written.label_cls.return_value.write_label.return_value)
 
 
 # ---------------------------------------------------------------------------
@@ -308,8 +390,7 @@ class TestPhase3ReleasePlan:
     def test_release_plan_constructed_with_setup(self, mocks):
         # ReleasePlan is always created with the shared setup object.
         run_pipeline(_args())
-        mocks.ReleasePlan.assert_called_once_with(
-            mocks.Setup.return_value, mocks.RunState.return_value)
+        mocks.ReleasePlan.assert_called_once_with(mocks.Setup.return_value)
 
     def test_write_plan_called_when_no_kerlist_and_no_plan_file(self, mocks):
         # With no plan or kerlist input, a plan is generated from the kernels' directory.
@@ -340,6 +421,58 @@ class TestPhase3ReleasePlan:
         run_pipeline(_args(faucet='labels'))
         # No KernelList should be constructed if we returned early
         mocks.KernelList.assert_not_called()
+
+    @pytest.mark.parametrize(
+        'written, arg_overrides, expected_files', [
+            pytest.param(
+                True, {}, [PLAN_PATH], id='plan_generated'),
+            pytest.param(
+                False, {}, [], id='empty_plan_run_continues'),
+            pytest.param(
+                False, {'faucet': 'labels'}, [],
+                id='empty_plan_labels_faucet_returns'),
+            pytest.param(
+                True, {'plan': 'maven_release_01.plan'}, [],
+                id='plan_provided'),
+            pytest.param(
+                True, {'kerlist': 'maven_release_01.kernel_list'}, [],
+                id='kernel_list_provided'),
+        ])
+    def test_plan_registered_only_when_generated_with_kernels(
+            self, mocks, written, arg_overrides, expected_files):
+        """The plan file is added to the list of generated files, as the
+        string of its path, only when 'write_plan' generates a plan with
+        kernels. An empty plan, a plan read from a file or a kernel list
+        add nothing.
+        """
+        # The plan path is always set, so only what 'write_plan' reports
+        # decides whether the plan is registered.
+        mocks.ReleasePlan.return_value.write_plan.return_value = written
+
+        run_pipeline(_args(**arg_overrides))
+
+        # The mocked products and labels never call 'add_file', so any call
+        # to it comes from the plan. The path is registered as a string, in
+        # the separator style of the platform.
+        assert mocks.RunState.return_value.add_file.call_args_list == [
+            call(str(path)) for path in expected_files]
+
+    def test_plan_registered_before_the_products(self, mocks):
+        """The plan file is the first entry of the list of generated files,
+        ahead of the first product registered.
+        """
+        # One kernel, so a product gets registered after the plan.
+        release_plan = mocks.ReleasePlan.return_value
+        release_plan.kernel_list = ['maven_2024.bsp']
+
+        run_pipeline(_args())
+
+        # Keep only the calls that add entries to the list, in the order
+        # the run state received them.
+        added = [name for name, _, _ in
+                 mocks.RunState.return_value.mock_calls
+                 if name in ('add_file', 'register_product')]
+        assert added[:2] == ['add_file', 'register_product']
 
     def test_finish_execution_called_when_faucet_is_plan(self, mocks):
         # faucet='plan' stops the pipeline with a clean shutdown after the plan step.
@@ -777,8 +910,8 @@ class TestPhase8CollectionMetadata:
         run_pipeline(_args())
         inventory = getattr(mocks, inventory_class)
         inventory.assert_called()
-        # The positional arguments are (setup, run_state, collection).
-        first_call_collection = inventory.call_args_list[0][0][2]
+        # The positional arguments are (setup, collection).
+        first_call_collection = inventory.call_args_list[0][0][1]
         assert first_call_collection is mocks.SpiceKernelsCollection.return_value
 
     def test_inventory_product_not_created_for_skc_when_not_updated(self, mocks):
@@ -792,7 +925,7 @@ class TestPhase8CollectionMetadata:
         calls_for_skc = [
             c for c in (mocks.InventoryPDS3Product.call_args_list
                         + mocks.InventoryPDS4Product.call_args_list)
-            if c[0][2] is skc
+            if c[0][1] is skc
         ]
         assert calls_for_skc == []
 
@@ -806,7 +939,7 @@ class TestPhase8CollectionMetadata:
         skc.set_collection_vid.assert_not_called()
         calls_for_skc = [
             c for c in mocks.InventoryPDS3Product.call_args_list
-            if c[0][2] is skc
+            if c[0][1] is skc
         ]
         assert len(calls_for_skc) == 1
         # The PDS3 run must not build a PDS4 inventory.
@@ -823,7 +956,7 @@ class TestPhase8CollectionMetadata:
         # later in the same run, always PDS4) calls this same label class too,
         # so InventoryPDS4Label fires more than once.
         mocks.InventoryPDS4Label.assert_any_call(
-            inventory, mocks.SpiceKernelsCollection.return_value)
+            inventory)
 
         # The label built above is what actually gets assigned back.
         assert inventory.label is mocks.InventoryPDS4Label.return_value
@@ -842,8 +975,7 @@ class TestPhase8CollectionMetadata:
 
         # PDS3 has no misc-inventory branch, so this is the only call --
         # assert_called_once_with is safe here, unlike the PDS4 test above.
-        mocks.InventoryPDS3Label.assert_called_once_with(
-            inventory, mocks.SpiceKernelsCollection.return_value)
+        mocks.InventoryPDS3Label.assert_called_once_with(inventory)
 
         assert inventory.label is mocks.InventoryPDS3Label.return_value
 
@@ -894,8 +1026,7 @@ class TestPhase9PDS4DocumentMiscChecksum:
         # DocumentCollection is constructed with the shared setup and bundle objects.
         run_pipeline(_args())
         mocks.DocumentCollection.assert_called_with(
-            mocks.Setup.return_value, mocks.RunState.return_value,
-            mocks.Bundle.return_value
+            mocks.Setup.return_value, mocks.Bundle.return_value
         )
 
     def test_document_collection_vid_set(self, mocks):
@@ -907,9 +1038,18 @@ class TestPhase9PDS4DocumentMiscChecksum:
         # SpicedsProduct is constructed with setup and the document collection.
         run_pipeline(_args())
         mocks.SpicedsProduct.assert_called_once_with(
-            mocks.Setup.return_value, mocks.RunState.return_value,
-            mocks.DocumentCollection.return_value
+            mocks.Setup.return_value, mocks.DocumentCollection.return_value
         )
+
+    @pytest.mark.parametrize('generated', [True, False])
+    def test_spiceds_registered_whether_or_not_generated(
+            self, mocks, generated):
+        # The pipeline hands over the spiceds either way; the run state
+        # decides whether there is anything to register.
+        mocks.SpicedsProduct.return_value.generated = generated
+        run_pipeline(_args())
+        mocks.RunState.return_value.register_product.assert_any_call(
+            mocks.SpicedsProduct.return_value)
 
     def test_spiceds_labeled_with_pds4_label_when_generated(self, mocks):
         # Force the "spiceds changed" branch so labeling actually runs.
@@ -919,8 +1059,7 @@ class TestPhase9PDS4DocumentMiscChecksum:
 
         # DocumentPDS4Label is only ever used for spiceds, so
         # assert_called_once_with is safe (no other call site shares it).
-        mocks.DocumentPDS4Label.assert_called_once_with(
-            spiceds, mocks.DocumentCollection.return_value)
+        mocks.DocumentPDS4Label.assert_called_once_with(spiceds)
 
         # The label built above is what ends up assigned back onto the product.
         assert spiceds.label is mocks.DocumentPDS4Label.return_value
@@ -947,7 +1086,7 @@ class TestPhase9PDS4DocumentMiscChecksum:
         doc_col.add.assert_any_call(mocks.SpicedsProduct.return_value)
         inventory_calls_for_doc = [
             c for c in mocks.InventoryPDS4Product.call_args_list
-            if c[0][2] is doc_col
+            if c[0][1] is doc_col
         ]
         assert len(inventory_calls_for_doc) >= 1
 
@@ -960,8 +1099,7 @@ class TestPhase9PDS4DocumentMiscChecksum:
         # PDS4 only -- there's no PDS3 branch for the document collection.
         # assert_any_call: the misc inventory built later shares the same mock
         # InventoryPDS4Product/InventoryPDS4Label return values.
-        mocks.InventoryPDS4Label.assert_any_call(
-            inventory, mocks.DocumentCollection.return_value)
+        mocks.InventoryPDS4Label.assert_any_call(inventory)
 
         assert inventory.label is mocks.InventoryPDS4Label.return_value
 
@@ -977,7 +1115,61 @@ class TestPhase9PDS4DocumentMiscChecksum:
         doc_col = mocks.DocumentCollection.return_value
         inventory_calls_for_doc = [
             c for c in mocks.InventoryPDS4Product.call_args_list
-            if c[0][2] is doc_col
+            if c[0][1] is doc_col
+        ]
+        assert inventory_calls_for_doc == []
+
+    def test_reused_previous_spiceds_is_not_published(self, mocks):
+        """With an increment, a previous spiceds and no new one, the spiceds
+        is not generated: it is not labelled, not added to the document
+        collection, has no inventory and has nothing to record in the run.
+        """
+        # SpicedsProduct and RunState are the real classes here. The patched
+        # names build them and keep each instance in 'built', so the test can
+        # inspect them after the run.
+        built = {}
+
+        def real_run_state():
+            built['run_state'] = RunState()
+            return built['run_state']
+
+        def real_spiceds(setup, collection):
+            built['spiceds'] = SpicedsProduct(setup, collection)
+            return built['spiceds']
+
+        mocks.RunState.side_effect = real_run_state
+        mocks.SpicedsProduct.side_effect = real_spiceds
+
+        # An increment whose configuration provides no new spiceds. The
+        # collection name is part of the directory searched for the previous
+        # one.
+        setup = mocks.Setup.return_value
+        setup.increment = True
+        setup.spiceds = ''
+        doc_col = mocks.DocumentCollection.return_value
+        doc_col.name = 'document'
+        previous = Path('/fake/bundle/maven_spice/document/spiceds_v005.html')
+
+        # Run the pipeline with the search for the previous spiceds finding
+        # the v005 file.
+        with patch('pathlib.Path.glob', return_value=[previous]):
+            run_pipeline(_args())
+
+        # The product itself reports that it was not generated and that it
+        # has no file to register.
+        assert built['spiceds'].generated is False
+        assert built['spiceds'].is_registrable is False
+
+        # So the pipeline did not label it nor add it to the document
+        # collection.
+        mocks.DocumentPDS4Label.assert_not_called()
+        doc_col.add.assert_not_called()
+
+        # No inventory was built for the document collection (the first
+        # argument of each InventoryPDS4Product call is its collection).
+        inventory_calls_for_doc = [
+            c for c in mocks.InventoryPDS4Product.call_args_list
+            if c[0][1] is doc_col
         ]
         assert inventory_calls_for_doc == []
 
@@ -1008,7 +1200,7 @@ class TestPhase9PDS4DocumentMiscChecksum:
         misc = mocks.MiscellaneousCollection.return_value
         checksum_calls_for_misc = [
             c for c in mocks.ChecksumProduct.call_args_list
-            if c[0][2] is misc
+            if c[0][1] is misc
         ]
         assert len(checksum_calls_for_misc) >= 1
 
@@ -1021,6 +1213,50 @@ class TestPhase9PDS4DocumentMiscChecksum:
         # The checksum file is written for the current release.
         run_pipeline(_args())
         mocks.ChecksumProduct.return_value.generate.assert_called()
+
+    def test_current_checksum_added_to_miscellaneous_collection_once(
+            self, mocks: SimpleNamespace) -> None:
+        """Check the current checksum is added to the collection once.
+
+        In a default PDS4 run the miscellaneous collection receives the
+        release's checksum product exactly one time, so the bundle lists
+        its file and label a single time.
+        """
+        # The mocks hand back one collection and one checksum object, so
+        # the collection's 'add' calls can be checked against that object.
+        misc = mocks.MiscellaneousCollection.return_value
+        checksum = mocks.ChecksumProduct.return_value
+
+        # Run the whole PDS4 pipeline with the default mocks.
+        run_pipeline(_args())
+
+        # Each 'add' call has one positional argument: the added product.
+        # Count how many of those are the checksum.
+        added = [c[0][0] for c in misc.add.call_args_list]
+        assert added.count(checksum) == 1
+
+    def test_checksum_in_collection_when_inventory_is_built(
+            self, mocks: SimpleNamespace) -> None:
+        """Check the checksum is already in the collection for the inventory.
+
+        The miscellaneous inventory lists the products of the collection, so
+        the checksum has to be added before the inventory product is built.
+        """
+        # Let 'add' really store the product in the collection list, and
+        # take a copy of that list at the moment the inventory is built.
+        misc = mocks.MiscellaneousCollection.return_value
+        checksum = mocks.ChecksumProduct.return_value
+        misc.add.side_effect = misc.product.append
+        products_seen = []
+        mocks.InventoryPDS4Product.side_effect = (
+            lambda _setup, collection: products_seen.extend(collection.product)
+            or MagicMock())
+
+        # Run the whole PDS4 pipeline with the default mocks.
+        run_pipeline(_args())
+
+        # The checksum must be among the products the inventory could see.
+        assert checksum in products_seen
 
     def test_checksum_labeled_with_pds4_label(self, mocks):
         # generate() no longer builds the label itself -- npb.py must build it
@@ -1042,8 +1278,7 @@ class TestPhase9PDS4DocumentMiscChecksum:
         # A ReadmeProduct is created with the shared setup and bundle.
         run_pipeline(_args())
         mocks.ReadmeProduct.assert_called_once_with(
-            mocks.Setup.return_value, mocks.RunState.return_value,
-            mocks.Bundle.return_value
+            mocks.Setup.return_value, mocks.Bundle.return_value
         )
 
     def test_bundle_label_constructed_after_readme_product(self, mocks):
@@ -1078,6 +1313,212 @@ class TestPhase9PDS4DocumentMiscChecksum:
         # that does not exist yet.
         assert calls == ['label written', 'checksum generated']
 
+    def test_checksum_registered_between_generate_and_label(self, mocks):
+        # The checksum is registered right after its file is written and
+        # before it is labeled.
+        calls = []
+        checksum = mocks.ChecksumProduct.return_value
+        checksum.generate.side_effect = (
+            lambda *args, **kwargs: calls.append('generated'))
+        mocks.RunState.return_value.register_product.side_effect = (
+            lambda product: calls.append('registered')
+            if product is checksum else None)
+        mocks.ChecksumPDS4Label.side_effect = (
+            lambda product: calls.append('labeled') or MagicMock())
+
+        run_pipeline(_args())
+
+        assert calls == ['generated', 'registered', 'labeled']
+
+    def test_backfilled_checksums_registered_between_generate_and_label(
+            self, mocks):
+        # Each past release checksum goes through the same three steps, one
+        # release after the other, and the current checksum follows.
+        mocks.Setup.return_value.increment = True
+        mocks.isdir.return_value = False
+        mocks.Bundle.return_value.history = {
+            'release_01': ('data', 'label'), 'release_02': ('data2', 'label2')}
+        calls = []
+        checksum = mocks.ChecksumProduct.return_value
+        checksum.generate.side_effect = (
+            lambda *args, **kwargs: calls.append('generated'))
+        mocks.RunState.return_value.register_product.side_effect = (
+            lambda product: calls.append('registered')
+            if product is checksum else None)
+        mocks.ChecksumPDS4Label.side_effect = (
+            lambda product: calls.append('labeled') or MagicMock())
+
+        run_pipeline(_args())
+
+        assert calls == ['generated', 'registered', 'labeled'] * 3
+
+    @pytest.fixture
+    def past_releases(self, mocks):
+        """Make the pipeline rebuild the checksums of two past releases.
+
+        Every checksum, inventory and miscellaneous collection that the
+        pipeline builds gets its own mock, in the order it builds them.
+        """
+        mocks.Setup.return_value.increment = True
+        mocks.isdir.return_value = False
+        mocks.Bundle.return_value.history = {
+            'release_01': ('data', 'label'),
+            'release_02': ('data2', 'label2')}
+
+        # The first collection the pipeline builds is the current one, which
+        # the default mocks already configure.
+        checksums = [MagicMock(name=name) for name in (
+            'checksum_1', 'checksum_2', 'checksum')]
+        inventories = [MagicMock(name=name) for name in (
+            'inventory_1', 'inventory_2', 'inventory')]
+        misc = mocks.MiscellaneousCollection.return_value
+        past_misc = [MagicMock(name='misc_1'), MagicMock(name='misc_2')]
+        mocks.ChecksumProduct.side_effect = checksums
+        mocks.InventoryPDS4Product.side_effect = inventories
+        mocks.MiscellaneousCollection.side_effect = [misc, *past_misc]
+
+        return SimpleNamespace(checksums=checksums, inventories=inventories,
+                               misc=misc, past_misc=past_misc)
+
+    def test_current_checksum_added_before_collection_vid(self, mocks):
+        """Check when the checksum of this release is added to its collection.
+
+        The checksum is added once to the miscellaneous collection, before the
+        VID of the collection is set, and the inventory is added after it.
+        """
+        checksum = mocks.ChecksumProduct.return_value
+        inventory = mocks.InventoryPDS4Product.return_value
+
+        run_pipeline(_args())
+
+        # The collection mock keeps the order of the calls it received.
+        assert mocks.MiscellaneousCollection.return_value.mock_calls == [
+            call.add(checksum),
+            call.set_collection_vid(),
+            call.add(inventory)]
+
+    def test_past_release_products_added_to_both_collections(
+            self, mocks, past_releases):
+        """Check where the pipeline adds the checksums of the past releases.
+
+        The checksum and the inventory of each past release are added once to
+        the miscellaneous collection of that release and once to the current
+        one. The VID of the current collection is set after the past releases,
+        and then the checksum and the inventory of this release are added.
+        """
+        checksum_1, checksum_2, checksum = past_releases.checksums
+        inventory_1, inventory_2, inventory = past_releases.inventories
+        misc_1, misc_2 = past_releases.past_misc
+
+        run_pipeline(_args())
+
+        # Each past release collection receives its own two products and
+        # sets its VID between them.
+        assert misc_1.mock_calls == [
+            call.add(checksum_1),
+            call.set_collection_vid(),
+            call.add(inventory_1)]
+        assert misc_2.mock_calls == [
+            call.add(checksum_2),
+            call.set_collection_vid(),
+            call.add(inventory_2)]
+
+        # The current collection receives the products of both releases and
+        # then those of this release; its VID is set twice in an increment.
+        assert past_releases.misc.mock_calls == [
+            call.add(checksum_1),
+            call.add(inventory_1),
+            call.add(checksum_2),
+            call.add(inventory_2),
+            call.set_collection_vid(),
+            call.add(checksum),
+            call.set_collection_vid(),
+            call.add(inventory)]
+
+        # Each past checksum is generated from the history of its release.
+        assert checksum_1.generate.call_args_list == [
+            call(history=('release_01', ('data', 'label')))]
+        assert checksum_2.generate.call_args_list == [
+            call(history=('release_02', ('data2', 'label2')))]
+
+    def test_current_checksum_calls_in_order(self, mocks):
+        """Check the order of the checksum calls for this release.
+
+        The checksum is added to its collection and the collection VID and
+        the coverage are set before the checksum is generated, registered
+        and labeled.
+        """
+        checksum = mocks.ChecksumProduct.return_value
+
+        # Send the calls of the checksum, its collection and its label to one
+        # parent mock, which keeps them in the order they happen.
+        parent = _record_checksum_sequence(
+            mocks, {'checksum': checksum},
+            {'misc': mocks.MiscellaneousCollection.return_value},
+            mocks.ChecksumPDS4Label)
+
+        run_pipeline(_args())
+
+        # The checksum goes into the collection and the VID and coverage are
+        # set first; the file is generated after that, then registered and
+        # labeled.
+        assert parent.mock_calls == [
+            call.misc.add(checksum),
+            call.misc.set_collection_vid(),
+            call.checksum.set_coverage(),
+            call.checksum.generate(),
+            call.register_product(checksum),
+            call.label(checksum)]
+
+    def test_past_release_checksum_calls_in_order(
+            self, mocks, past_releases):
+        """Check the order of the checksum calls across the past releases.
+
+        Each past checksum is generated, registered and labeled, and then
+        added to its release collection and to the current one, before the
+        VID of that release collection is set. The checksum of this release
+        follows once every past release is done.
+        """
+        checksum_1, checksum_2, checksum = past_releases.checksums
+        misc_1, misc_2 = past_releases.past_misc
+
+        # Send the calls of every checksum and collection to one parent mock.
+        # 'misc' is the current collection; 'misc_1' and 'misc_2' belong to
+        # the past releases.
+        parent = _record_checksum_sequence(
+            mocks,
+            {'checksum_1': checksum_1, 'checksum_2': checksum_2,
+             'checksum': checksum},
+            {'misc': past_releases.misc, 'misc_1': misc_1, 'misc_2': misc_2},
+            mocks.ChecksumPDS4Label)
+
+        run_pipeline(_args())
+
+        # Each past release is complete before the next one starts, and the
+        # current collection gets its VID once all of them are added. The
+        # checksum of this release comes last.
+        assert parent.mock_calls == [
+            call.checksum_1.generate(history=('release_01', ('data', 'label'))),
+            call.register_product(checksum_1),
+            call.label(checksum_1),
+            call.misc_1.add(checksum_1),
+            call.misc.add(checksum_1),
+            call.misc_1.set_collection_vid(),
+            call.checksum_2.generate(
+                history=('release_02', ('data2', 'label2'))),
+            call.register_product(checksum_2),
+            call.label(checksum_2),
+            call.misc_2.add(checksum_2),
+            call.misc.add(checksum_2),
+            call.misc_2.set_collection_vid(),
+            call.misc.set_collection_vid(),
+            call.misc.add(checksum),
+            call.misc.set_collection_vid(),
+            call.checksum.set_coverage(),
+            call.checksum.generate(),
+            call.register_product(checksum),
+            call.label(checksum)]
+
     def test_misc_collection_vid_set(self, mocks):
         # The miscellaneous collection version ID is updated after its products are finalized.
         run_pipeline(_args())
@@ -1090,8 +1531,7 @@ class TestPhase9PDS4DocumentMiscChecksum:
         run_pipeline(_args())
         inventory = mocks.InventoryPDS4Product.return_value
 
-        mocks.InventoryPDS4Label.assert_called_once_with(
-            inventory, mocks.MiscellaneousCollection.return_value)
+        mocks.InventoryPDS4Label.assert_called_once_with(inventory)
 
         assert inventory.label is mocks.InventoryPDS4Label.return_value
 
@@ -1234,14 +1674,25 @@ class TestPhase10PDS3Path:
         # DocumentCollection is constructed with setup and bundle for PDS3.
         run_pipeline(_args())
         mocks.DocumentCollection.assert_called_with(
-            mocks.Setup.return_value, mocks.RunState.return_value,
-            mocks.Bundle.return_value
+            mocks.Setup.return_value, mocks.Bundle.return_value
         )
 
     def test_get_pds3_documents_called(self, mocks):
         # PDS3 documents are retrieved from the document collection.
         run_pipeline(_args())
         mocks.DocumentCollection.return_value.get_pds3_documents.assert_called_once()
+
+    def test_pds3_documents_registered_in_order(self, mocks):
+        # Every document the collection returns is registered, in that order.
+        docs = [MagicMock(), MagicMock(), MagicMock()]
+        mocks.DocumentCollection.return_value.get_pds3_documents.return_value = docs
+        run_pipeline(_args())
+        registered = [
+            c[0][0] for c in
+            mocks.RunState.return_value.register_product.call_args_list
+            if c[0][0] in docs
+        ]
+        assert registered == docs
 
     def test_bundle_add_called_for_skc_doc_misc(self, mocks):
         # All three collections are registered with the bundle for PDS3.
@@ -1256,7 +1707,6 @@ class TestPhase10PDS3Path:
         run_pipeline(_args())
         mocks.ChecksumProduct.assert_called_once_with(
             mocks.Setup.return_value,
-            mocks.RunState.return_value,
             mocks.MiscellaneousCollection.return_value,
             add_previous_checksum=False,
         )
@@ -1265,6 +1715,57 @@ class TestPhase10PDS3Path:
         # The checksum file is written for the current PDS3 release.
         run_pipeline(_args())
         mocks.ChecksumProduct.return_value.generate.assert_called_once()
+
+    def test_pds3_checksum_registered_between_generate_and_label(self, mocks):
+        # The PDS3 checksum is registered right after its file is written and
+        # before it is labeled.
+        calls = []
+        checksum = mocks.ChecksumProduct.return_value
+        checksum.generate.side_effect = (
+            lambda *args, **kwargs: calls.append('generated'))
+        mocks.RunState.return_value.register_product.side_effect = (
+            lambda product: calls.append('registered')
+            if product is checksum else None)
+        mocks.ChecksumPDS3Label.side_effect = (
+            lambda product: calls.append('labeled') or MagicMock())
+
+        run_pipeline(_args())
+
+        assert calls == ['generated', 'registered', 'labeled']
+
+    def test_pds3_checksum_added_once_to_collection(self, mocks):
+        """Check that the PDS3 checksum is added once to its collection."""
+        checksum = mocks.ChecksumProduct.return_value
+
+        run_pipeline(_args())
+
+        assert mocks.MiscellaneousCollection.return_value.mock_calls == [
+            call.add(checksum)]
+
+    def test_pds3_checksum_calls_in_order(self, mocks):
+        """Check the order of the PDS3 checksum calls.
+
+        The checksum is generated, registered and labeled before it is added
+        to its collection.
+        """
+        checksum = mocks.ChecksumProduct.return_value
+
+        # Send the calls of the checksum, its collection and its label to one
+        # parent mock, which keeps them in the order they happen.
+        parent = _record_checksum_sequence(
+            mocks, {'checksum': checksum},
+            {'misc': mocks.MiscellaneousCollection.return_value},
+            mocks.ChecksumPDS3Label)
+
+        run_pipeline(_args())
+
+        # Unlike PDS4, the checksum is only added to the collection after it
+        # has been generated, registered and labeled.
+        assert parent.mock_calls == [
+            call.checksum.generate(),
+            call.register_product(checksum),
+            call.label(checksum),
+            call.misc.add(checksum)]
 
     def test_checksum_labeled_with_pds3_label(self, mocks):
         # This test class runs under pds_version="3" (set by the set_pds3
@@ -1292,6 +1793,127 @@ class TestPhase10PDS3Path:
         # Bundle history validation is skipped for PDS3 archives.
         run_pipeline(_args())
         mocks.Bundle.return_value.validate.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Registration order
+# ---------------------------------------------------------------------------
+
+def _track_products(mocks: SimpleNamespace) -> None:
+    """Make every product class return its own labeled product.
+
+    The default mocks return the same object on every call, which would hide
+    both the order and the repetitions of the registrations.
+    """
+    # 'registered_as' is the label the tests read back from each product.
+    def labeled(label: str, **attributes) -> MagicMock:
+        return MagicMock(registered_as=label, **attributes)
+
+    mocks.SpiceKernelProduct.side_effect = (
+        lambda setup, kernel, collection: labeled(f'kernel {kernel}'))
+    mocks.OrbnumFileProduct.side_effect = (
+        lambda setup, kernel, misc, skc: labeled(f'orbnum {kernel}'))
+    mocks.MetaKernelProduct.side_effect = (
+        lambda setup, kernel, collection, user_input: labeled(
+            f'meta-kernel {kernel}'))
+
+    # An inventory takes the name of the collection it lists.
+    for inventory in (mocks.InventoryPDS3Product, mocks.InventoryPDS4Product):
+        inventory.side_effect = (
+            lambda setup, collection: labeled(f'{collection.name} inventory'))
+    mocks.DocumentCollection.return_value.name = 'document'
+
+    # The pipeline only builds the document inventory for a generated spiceds.
+    mocks.SpicedsProduct.side_effect = (
+        lambda setup, collection: labeled('spiceds', generated=True))
+    mocks.ReadmeProduct.side_effect = (
+        lambda setup, bundle: labeled('readme'))
+    mocks.ChecksumProduct.side_effect = (
+        lambda *args, **kwargs: labeled('checksum'))
+
+
+def _registered(mocks: SimpleNamespace) -> list:
+    """Return the products given to the run state, in the order received."""
+    register_product = mocks.RunState.return_value.register_product
+    return [call[0][0] for call in register_product.call_args_list]
+
+
+class TestRegistrationOrder:
+    # The File List and the Checksum Registry follow the order in which the
+    # run state receives the products.
+
+    @pytest.mark.parametrize('pds_version, kernels, documents, expected', [
+        pytest.param(
+            '4',
+            ['maven_2024.bc', 'maven_2024.orb', 'maven_2024.bsp'],
+            [],
+            ['kernel maven_2024.bc',
+             'orbnum maven_2024.orb',
+             'kernel maven_2024.bsp',
+             'meta-kernel maven_v01.tm',
+             'spice_kernels inventory',
+             'spiceds',
+             'document inventory',
+             'checksum',
+             'miscellaneous inventory',
+             'checksum',
+             'miscellaneous inventory',
+             'miscellaneous inventory',
+             'readme',
+             'checksum'],
+            id='pds4'),
+        pytest.param(
+            '3',
+            ['maven_2024.bc', 'maven_2024.bsp'],
+            ['document aareadme.txt', 'document release.cat'],
+            ['kernel maven_2024.bc',
+             'kernel maven_2024.bsp',
+             'meta-kernel maven_v01.tm',
+             'spice_kernels inventory',
+             'document aareadme.txt',
+             'document release.cat',
+             'checksum'],
+            id='pds3'),
+    ])
+    def test_products_registered_once_in_generation_order(
+            self, mocks, pds_version, kernels, documents, expected) -> None:
+        """A run with every kind of product gives each one to the run state
+        exactly once, in the order it was generated.
+
+        In PDS4 the two past releases bring their own checksum, each followed
+        by the miscellaneous inventory of that release. In PDS3 the new
+        documents come between the kernels inventory and the checksum.
+        """
+
+        # Every product class returns its own labeled product, so the order
+        # and any repetition can be told apart.
+        _track_products(mocks)
+
+        # A run with a kernel list, one meta-kernel and an updated kernels
+        # collection. The two past releases only matter to PDS4 and the
+        # documents only to PDS3, so each version ignores the other's.
+        mocks.Setup.return_value.pds_version = pds_version
+        mocks.Setup.return_value.increment = True
+        mocks.isdir.return_value = False
+        mocks.Bundle.return_value.history = {
+            'release_01': ('data', 'label'), 'release_02': ('data2', 'label2')}
+        mocks.ReleasePlan.return_value.kernel_list = kernels
+        skc = mocks.SpiceKernelsCollection.return_value
+        skc.updated = True
+        skc.determine_meta_kernels.return_value = {'maven_v01.tm': None}
+        document_collection = mocks.DocumentCollection.return_value
+        document_collection.get_pds3_documents.return_value = [
+            MagicMock(registered_as=label) for label in documents]
+
+        # Run the whole pipeline.
+        run_pipeline(_args())
+
+        # The run state got the products in the expected order.
+        registered = _registered(mocks)
+        assert [p.registered_as for p in registered] == expected
+
+        # None of them was given twice.
+        assert len({id(p) for p in registered}) == len(registered)
 
 
 # ---------------------------------------------------------------------------

@@ -1,4 +1,6 @@
 """Tests for KernelList class."""
+from contextlib import AbstractContextManager
+from contextlib import nullcontext
 import os.path
 import shutil
 import sys
@@ -13,6 +15,7 @@ from spiceypy.utils.exceptions import SpiceyPyError
 
 from pds.naif_pds4_bundler.classes.exceptions import NPBError
 from pds.naif_pds4_bundler.classes.list import KernelList
+from pds.naif_pds4_bundler.classes.list import KernelListEntries
 
 # Get the directory where the test kernels are located.
 KERNELS = Path(__file__).parent.parent / "naif_pds4_bundler" / "data" / "kernels"
@@ -31,6 +34,31 @@ _CHECK_FATAL_MESSAGE = 'Products listed above require work.'
 
 # Message logged at INFO and printed to stdout when all checks pass.
 _CHECK_SUCCESS_MESSAGE = '-- All products checks have succeeded.'
+
+# Records that frame the PDS3 option display and the template check, and a
+# mission template that accepts two options.
+_PDS3_DISPLAY_HEADER = ('INFO', '-- Display all the MAKLABEL_OPTIONS:')
+_PDS3_CHECK_HEADER = ('INFO', '-- Check that all template tags used in the '
+                              'list are present in template:')
+_PDS3_TEMPLATE = {'maklabel_options': {'OPT_A': 1, 'OPT_B': 2}}
+
+# Release kernel lists with a single kernel each (the parser only needs the
+# FILE line), and one that is not valid UTF-8.
+_LIST_WITH_A = b'FILE = /ops/a.bsp\n'
+_LIST_WITH_B = b'FILE = /ops/b.bsp\n'
+_LIST_NOT_UTF8 = b'FILE = \xff\n'
+
+# Records that open the comparison with the previous release list.
+_COMPARE_HEADER = [('INFO', '-- Comparing current list with previous list:'),
+                   ('INFO', '')]
+
+
+def release_history_logs(working, names) -> list:
+    # The records of a release history check that has read the lists called
+    # ``names`` in the ``working`` directory.
+    return ([('INFO', '-- Checking for duplicates in complete kernel list:')]
+            + [('INFO', f'     Adding {working / name} in check.')
+               for name in names])
 
 
 def make_kernel_list_setup(tmp_path, **overrides) -> SimpleNamespace:
@@ -973,6 +1001,67 @@ class TestKernelListReadList:
         assert kernel_list.kernel_list == []
 
 
+class TestKernelListParseEntries:
+    """Tests for KernelList._parse_entries."""
+
+    @pytest.mark.parametrize(
+        'lines, files, options, num_file, num_opti, num_desc',
+        [
+            pytest.param(
+                ['FILE             = /data/ck/a.bc\n',
+                 'MAKLABEL_OPTIONS = -opt1 -opt2\n',
+                 'DESCRIPTION      = A description\n'],
+                ['a.bc'], ['-opt1', '-opt2'], 1, 1, 1,
+                id='well-formed-block'),
+            pytest.param(
+                ['FILE             = \n'],
+                [], [], 0, 0, 0,
+                id='file-without-value-not-counted'),
+            pytest.param(
+                ['DESCRIPTION      = \n'],
+                [], [], 0, 0, 0,
+                id='description-without-value-not-counted'),
+            pytest.param(
+                ['MAKLABEL_OPTIONS = \n'],
+                [], [], 0, 1, 0,
+                id='options-without-value-counted'),
+            pytest.param(
+                ['MAKLABEL_OPTIONS = None\n'],
+                [], ['None'], 0, 1, 0,
+                id='none-option-token-returned'),
+            pytest.param(
+                ['DESCRIPTION      = Kernel FILE for the lander\n'],
+                ['DESCRIPTION      = Kernel FILE for the lander'],
+                [], 1, 0, 0,
+                id='known-flaw-description-containing-FILE-miscounted'),
+            pytest.param(
+                ['FILE = /d/a.bsp\n', 'MAKLABEL_OPTIONS = -x\n',
+                 'DESCRIPTION = one\n',
+                 'FILE = /d/b.bsp\n', 'MAKLABEL_OPTIONS = None\n',
+                 'DESCRIPTION = two\n'],
+                ['a.bsp', 'b.bsp'], ['-x', 'None'], 2, 2, 2,
+                id='several-blocks-keep-order'),
+        ])
+    def test_parse_entries(self, lines, files, options, num_file, num_opti,
+                           num_desc) -> None:
+        """Check the basenames, option tokens and counts of a list.
+
+        A FILE or DESCRIPTION line only counts when it has a value, while
+        an OPTIONS line always counts and its tokens, 'None' included, are
+        returned as they are. A DESCRIPTION line that contains the word
+        'FILE' is counted as a FILE entry and not as a DESCRIPTION.
+        """
+        # A plain list of lines stands in for the open file, as the parser
+        # only iterates over them.
+        entries = KernelList._parse_entries(lines)
+
+        # The basenames and tokens come back in the order they were read.
+        assert entries.files == files
+        assert entries.options == options
+        assert (entries.num_file, entries.num_opti,
+                entries.num_desc) == (num_file, num_opti, num_desc)
+
+
 class TestKernelListValidate:
 
     @staticmethod
@@ -1515,6 +1604,332 @@ class TestKernelListValidate:
 
         with pytest.raises(TypeError, match="boom"):
             kernel_list.validate()
+
+
+class TestKernelListValidateChecks:
+
+    @pytest.fixture
+    def kernel_list(self, caplog, tmp_path) -> KernelList:
+        # A real KernelList with a plan of two kernels; the checks only need
+        # the plan, the mission, the formatted list configuration and the
+        # directories (two for the kernels, one for the bundle and the
+        # working one).
+        caplog.set_level(logging.INFO)
+
+        setup = make_kernel_list_setup(
+            tmp_path, mission_name='MAVEN', mission_acronym='maven',
+            kernels_directory=[str(tmp_path / 'kernels_1'),
+                               str(tmp_path / 'kernels_2')],
+            bundle_directory=str(tmp_path / 'bundle'),
+            working_directory=str(tmp_path / 'working'))
+        (tmp_path / 'working').mkdir()
+
+        kernel_list = KernelList(setup)
+        kernel_list.kernel_list = ['a.bsp', 'b.bsp']
+        kernel_list.json_formatted_lst = ['{', '}']
+
+        return kernel_list
+
+    @pytest.mark.parametrize(
+        ['counts', 'expectation', 'expected'],
+        [((2, 2, 2), nullcontext(), []),
+         *[(counts, pytest.raises(Exception, match='same number of entries'),
+            [('ERROR', 'List does not have the same number of entries for:'),
+             ('ERROR', f'   FILE             ({counts[0]})'),
+             ('ERROR', f'   MAKLABEL_OPTIONS ({counts[1]})'),
+             ('ERROR', f'   DESCRIPTION      ({counts[2]})'),
+             ('ERROR', ''),
+             ('ERROR', '-- Display MAVEN kernel list configuration file to'
+                       ' double-check.'),
+             ('INFO', '{'),
+             ('INFO', '}'),
+             ('ERROR', '')])
+           for counts in [(3, 2, 2), (2, 3, 2), (2, 2, 3), (1, 2, 3)]]])
+    def test_check_entry_counts(self, caplog, kernel_list, counts,
+                                expectation, expected) -> None:
+        entries = KernelListEntries([], [], *counts)
+
+        with expectation:
+            kernel_list._check_entry_counts(entries)
+
+        assert [(r.levelname, r.getMessage())
+                for r in caplog.records] == expected
+
+    def test_check_entry_counts_raises_bare_exception(
+            self, kernel_list) -> None:
+        # pytest.raises(Exception) also accepts NPBError, so the exact type
+        # is pinned in its own test.
+        with pytest.raises(Exception) as exc_info:
+            kernel_list._check_entry_counts(KernelListEntries([], [], 1, 2, 3))
+
+        assert exc_info.type is Exception
+
+    @pytest.mark.parametrize(['kernels', 'expectation'], [
+        (['a.bsp', 'b.bsp'], nullcontext()),
+        ([], nullcontext()),
+        (['c.bsp', 'a.bsp'],
+         pytest.raises(NPBError, match='^   c.bsp not in list.$')),
+        (['a.bsp', 'c.bsp'],
+         pytest.raises(NPBError, match='^   c.bsp not in list.$'))])
+    def test_check_kernels_in_plan(self, kernel_list, kernels,
+                                   expectation) -> None:
+        with expectation:
+            kernel_list._check_kernels_in_plan(kernels)
+
+    @pytest.mark.parametrize(['kernels', 'expectation'], [
+        (['a.bsp', 'b.bsp'], nullcontext()),
+        ([], nullcontext()),
+        (['a.bsp', 'a.bsp'],
+         pytest.raises(NPBError, match='^List contains duplicates.$')),
+        (['a.bsp', 'b.bsp', 'a.bsp'],
+         pytest.raises(NPBError, match='^List contains duplicates.$'))])
+    def test_check_list_duplicates(self, kernel_list, kernels,
+                                   expectation) -> None:
+        with expectation:
+            kernel_list._check_list_duplicates(kernels)
+
+    @pytest.mark.parametrize(['kernels', 'files', 'expected'], [
+        # Present in a sub-directory of the first kernels directory.
+        (['a.bsp'], ['kernels_1/sub/a.bsp'],
+         [('INFO', '     All kernels present.'), ('INFO', '')]),
+        # Present only in the second kernels directory.
+        (['a.bsp'], ['kernels_2/a.bsp'],
+         [('INFO', '     All kernels present.'), ('INFO', '')]),
+        (['a.bsp'], [],
+         [('WARNING', '     a.bsp not present. Kernel might be mapped.'),
+          ('INFO', '')]),
+        # A missing meta-kernel is expected and does not count as missing.
+        (['m.tm'], [],
+         [('INFO', '     m.tm not present as expected.'),
+          ('INFO', '     All kernels present.'),
+          ('INFO', '')]),
+        # Known defect: the 'present' flag is never reset, so the outcome
+        # depends on the order of the kernels. Absent kernel first: warns.
+        (['b.bsp', 'a.bsp'], ['kernels_1/a.bsp'],
+         [('WARNING', '     b.bsp not present. Kernel might be mapped.'),
+          ('INFO', '')]),
+        # Known defect: present kernel first, so the absent one is silent and
+        # the log claims that all kernels are present.
+        (['a.bsp', 'b.bsp'], ['kernels_1/a.bsp'],
+         [('INFO', '     All kernels present.'), ('INFO', '')]),
+        ([], [],
+         [('INFO', '     All kernels present.'), ('INFO', '')])])
+    def test_check_kernels_present(self, caplog, tmp_path, kernel_list,
+                                   kernels, files, expected) -> None:
+        for file in files:
+            (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / file).write_text('x', encoding='utf-8')
+        header = [('INFO', '-- Checking that kernels are present in: '),
+                  ('INFO', f'   {tmp_path / "kernels_1"}'),
+                  ('INFO', f'   {tmp_path / "kernels_2"}')]
+
+        kernel_list._check_kernels_present(kernels)
+
+        assert [(r.levelname, r.getMessage())
+                for r in caplog.records] == header + expected
+
+    @pytest.mark.parametrize(['kernels', 'files', 'expected'], [
+        (['a.bsp'], [],
+         [('INFO', '     No kernels present in final area.'), ('INFO', '')]),
+        (['a.bsp', 'b.bsp'], ['bundle/maven_spice/spice_kernels/spk/a.bsp'],
+         [('WARNING', '     a.bsp present.'), ('INFO', '')]),
+        (['a.bsp', 'b.bsp'],
+         ['bundle/maven_spice/spice_kernels/spk/a.bsp',
+          'bundle/maven_spice/spice_kernels/spk/b.bsp'],
+         [('WARNING', '     a.bsp present.'),
+          ('WARNING', '     b.bsp present.'),
+          ('INFO', '')]),
+        # A kernel under the directory of another kernel type is not a match.
+        (['a.bsp'], ['bundle/maven_spice/spice_kernels/ck/a.bsp'],
+         [('INFO', '     No kernels present in final area.'), ('INFO', '')]),
+        ([], [],
+         [('INFO', '     No kernels present in final area.'),
+          ('INFO', '')])])
+    def test_check_kernels_not_in_bundle(self, caplog, tmp_path, kernel_list,
+                                         kernels, files, expected) -> None:
+        for file in files:
+            (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / file).write_text('x', encoding='utf-8')
+        header = [('INFO', f'-- Checking that kernels are present in '
+                           f'{tmp_path / "bundle"}: ')]
+
+        kernel_list._check_kernels_not_in_bundle(kernels)
+
+        assert [(r.levelname, r.getMessage())
+                for r in caplog.records] == header + expected
+
+    @pytest.mark.parametrize(
+        ['pds_version', 'options', 'template', 'expectation', 'expected'], [
+            # PDS4 does no check: the template is not even read.
+            ('4', ['OPT_A'], {}, nullcontext(), []),
+            ('3', ['OPT_B', 'OPT_A', 'OPT_B'], _PDS3_TEMPLATE, nullcontext(),
+             [_PDS3_DISPLAY_HEADER,
+              ('INFO', '     OPT_A'),
+              ('INFO', '     OPT_B'),
+              ('INFO', ''),
+              _PDS3_CHECK_HEADER,
+              ('INFO', '     OPT_A is present.'),
+              ('INFO', '     OPT_B is present.'),
+              ('INFO', '')]),
+            # The 'None' tokens are not options.
+            ('3', ['None', 'OPT_A'], _PDS3_TEMPLATE, nullcontext(),
+             [_PDS3_DISPLAY_HEADER,
+              ('INFO', '     OPT_A'),
+              ('INFO', ''),
+              _PDS3_CHECK_HEADER,
+              ('INFO', '     OPT_A is present.'),
+              ('INFO', '')]),
+            ('3', [], _PDS3_TEMPLATE, nullcontext(),
+             [_PDS3_DISPLAY_HEADER, ('INFO', ''),
+              _PDS3_CHECK_HEADER, ('INFO', '')]),
+            # 'N/A' is displayed but is neither checked nor reported.
+            ('3', ['N/A'], _PDS3_TEMPLATE, nullcontext(),
+             [_PDS3_DISPLAY_HEADER,
+              ('INFO', '     N/A'),
+              ('INFO', ''),
+              _PDS3_CHECK_HEADER,
+              ('INFO', '')]),
+            # The options are sorted, so the order of the input does not
+            # change which options are reported before the failure.
+            *[('3', options, _PDS3_TEMPLATE,
+               pytest.raises(NPBError, match='^OPT_Z not in configuration.$'),
+               [_PDS3_DISPLAY_HEADER,
+                ('INFO', '     OPT_A'),
+                ('INFO', '     OPT_Z'),
+                ('INFO', ''),
+                _PDS3_CHECK_HEADER,
+                ('INFO', '     OPT_A is present.')])
+              for options in (['OPT_A', 'OPT_Z'], ['OPT_Z', 'OPT_A'])],
+            # A template without the options table fails after the headers.
+            ('3', ['OPT_A'], {},
+             pytest.raises(KeyError, match='maklabel_options'),
+             [_PDS3_DISPLAY_HEADER,
+              ('INFO', '     OPT_A'),
+              ('INFO', ''),
+              _PDS3_CHECK_HEADER])])
+    def test_check_pds3_options(self, caplog, kernel_list, pds_version,
+                                options, template, expectation,
+                                expected) -> None:
+        kernel_list.setup.pds_version = pds_version
+        kernel_list.setup.pds3_mission_template = template
+
+        with expectation:
+            kernel_list._check_pds3_options(options)
+
+        assert [(r.levelname, r.getMessage())
+                for r in caplog.records] == expected
+
+    @pytest.mark.parametrize(['files', 'names'], [
+        ({}, []),
+        ({'maven_release_03.kernel_list': _LIST_WITH_A},
+         ['maven_release_03.kernel_list']),
+        # Created in reverse order: the lists are checked and returned
+        # sorted.
+        ({'maven_release_03.kernel_list': _LIST_WITH_B,
+          'maven_release_02.kernel_list': _LIST_WITH_A},
+         ['maven_release_02.kernel_list', 'maven_release_03.kernel_list']),
+        # Known defect: the name pattern does not match every list name, so
+        # this list is neither checked nor returned.
+        ({'maven_labels_03.kernel_list': _LIST_WITH_A}, [])])
+    def test_check_release_history(self, caplog, tmp_path, kernel_list, files,
+                                   names) -> None:
+        working = tmp_path / 'working'
+        for name, content in files.items():
+            (working / name).write_bytes(content)
+
+        result = kernel_list._check_release_history()
+
+        assert result == [str(working / name) for name in names]
+        assert [(r.levelname, r.getMessage()) for r in caplog.records] == (
+            release_history_logs(working, names)
+            + [('INFO', '     List contains no duplicates.'), ('INFO', '')])
+
+    @pytest.mark.parametrize(['files', 'expectation', 'names'], [
+        ({'maven_release_02.kernel_list': _LIST_WITH_A,
+          'maven_release_03.kernel_list': _LIST_WITH_A},
+         pytest.raises(NPBError, match='^List contains duplicates.$'),
+         ['maven_release_02.kernel_list', 'maven_release_03.kernel_list']),
+        ({'maven_release_03.kernel_list': _LIST_NOT_UTF8},
+         pytest.raises(UnicodeDecodeError), ['maven_release_03.kernel_list'])])
+    def test_check_release_history_raises(self, caplog, tmp_path, kernel_list,
+                                          files, expectation, names) -> None:
+        working = tmp_path / 'working'
+        for name, content in files.items():
+            (working / name).write_bytes(content)
+
+        with expectation:
+            kernel_list._check_release_history()
+
+        assert [(r.levelname, r.getMessage()) for r in caplog.records] == (
+            release_history_logs(working, names))
+
+    def test_check_release_history_sorts_the_lists(
+            self, mocker, caplog, tmp_path, kernel_list) -> None:
+        # The order glob returns depends on the file system, so it is fixed
+        # here to be the opposite of the sorted one.
+        working = tmp_path / 'working'
+        later = working / 'maven_release_03.kernel_list'
+        earlier = working / 'maven_release_02.kernel_list'
+        later.write_bytes(_LIST_WITH_B)
+        earlier.write_bytes(_LIST_WITH_A)
+        mocker.patch('pds.naif_pds4_bundler.classes.list.glob.glob',
+                     return_value=[str(later), str(earlier)])
+
+        result = kernel_list._check_release_history()
+
+        assert result == [str(earlier), str(later)]
+        assert [r.getMessage() for r in caplog.records
+                if 'Adding' in r.getMessage()] == [
+            f'     Adding {earlier} in check.', f'     Adding {later} in check.']
+
+    @pytest.mark.parametrize(
+        ['diff', 'increment', 'lists', 'effect', 'expectation', 'expected',
+         'calls'], [
+            # Both the argument and an increment are needed to compare.
+            (None, True, ['r02', 'r03'], None, nullcontext(), [], []),
+            ('log', False, ['r02', 'r03'], None, nullcontext(), [], []),
+            ('log', True, [], None, nullcontext(),
+             _COMPARE_HEADER + [('ERROR', '-- Current list not available.')],
+             []),
+            ('log', True, ['r03'], None, nullcontext(),
+             _COMPARE_HEADER + [('ERROR', '-- Previous list not available.')],
+             []),
+            ('log', True, ['r02', 'r03'], None, nullcontext(),
+             _COMPARE_HEADER, [('r03', 'r02', 'log')]),
+            # The last two lists are compared, whatever came before.
+            ('files', True, ['r01', 'r02', 'r03'], None, nullcontext(),
+             _COMPARE_HEADER, [('r03', 'r02', 'files')]),
+            # A read error and an index error are reported the same way.
+            ('log', True, ['r02', 'r03'], OSError('unreadable'),
+             nullcontext(),
+             _COMPARE_HEADER + [('ERROR', '-- Previous list not available.')],
+             [('r03', 'r02', 'log')]),
+            ('log', True, ['r02', 'r03'],
+             UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte'),
+             nullcontext(),
+             _COMPARE_HEADER + [('ERROR', '-- Previous list not available.')],
+             [('r03', 'r02', 'log')]),
+            ('log', True, ['r02', 'r03'], RuntimeError('unrelated'),
+             pytest.raises(RuntimeError, match='^unrelated$'),
+             _COMPARE_HEADER, [('r03', 'r02', 'log')])])
+    def test_compare_with_previous_list(self, mocker, caplog, kernel_list,
+                                        diff, increment, lists, effect,
+                                        expectation, expected,
+                                        calls) -> None:
+        compare_files = mocker.patch(
+            'pds.naif_pds4_bundler.classes.list.compare_files',
+            side_effect=effect)
+        kernel_list.setup.args.diff = diff
+        kernel_list.setup.increment = increment
+
+        with expectation:
+            kernel_list._compare_with_previous_list(lists)
+
+        assert [(r.levelname, r.getMessage())
+                for r in caplog.records] == expected
+        assert [call.args for call in compare_files.call_args_list] == [
+            (fromfile, tofile, kernel_list.setup.working_directory, display)
+            for fromfile, tofile, display in calls]
 
 
 class TestKernelListWriteCompleteList:
@@ -2204,6 +2619,137 @@ class TestKernelListValidateComplete:
 
         with pytest.raises(FileNotFoundError):
             kernel_list.validate_complete()
+
+
+class TestKernelListValidateCompleteChecks:
+    """Tests for the PDS3 option methods of ``validate_complete``."""
+
+    @pytest.fixture
+    def kernel_list(self, caplog: pytest.LogCaptureFixture,
+                    tmp_path: Path) -> KernelList:
+        """Provide a KernelList that finds its mission template in tmp_path."""
+        caplog.set_level(logging.INFO)
+
+        # The template is looked up in the 'config' directory of 'root_dir'.
+        setup = make_kernel_list_setup(
+            tmp_path, mission_acronym='maven', root_dir=str(tmp_path))
+        (tmp_path / 'config').mkdir()
+
+        return KernelList(setup)
+
+    @pytest.mark.parametrize(
+        ['pds_version', 'options', 'returned', 'expected'],
+        [pytest.param('4', ['SPK'], [], [], id='pds4'),
+         pytest.param(
+             '3', ['SPK', 'LSK', 'CK', 'SPK'], ['CK', 'LSK', 'SPK'],
+             [_PDS3_DISPLAY_HEADER,
+              ('INFO', '     CK'),
+              ('INFO', '     LSK'),
+              ('INFO', '     SPK'),
+              ('INFO', '')],
+             id='repeated-unsorted'),
+         pytest.param(
+             '3', ['SPK', 'None', 'N/A'], ['N/A', 'None', 'SPK'],
+             [_PDS3_DISPLAY_HEADER,
+              ('INFO', '     N/A'),
+              ('INFO', '     None'),
+              ('INFO', '     SPK'),
+              ('INFO', '')],
+             id='none-and-na-kept'),
+         pytest.param('3', [], [], [_PDS3_DISPLAY_HEADER, ('INFO', '')],
+                      id='no-options')])
+    def test_display_complete_list_options(
+            self, caplog: pytest.LogCaptureFixture, kernel_list: KernelList,
+            pds_version: str, options: list[str], returned: list[str],
+            expected: list[tuple[str, str]]) -> None:
+        """Options are logged and returned sorted and without repetitions.
+
+        'None' and 'N/A' are kept like any other option. For PDS4 nothing is
+        logged and an empty list is returned.
+        """
+        # Select the archive version of the case.
+        kernel_list.setup.pds_version = pds_version
+
+        # Display the options.
+        result = kernel_list._display_complete_list_options(options)
+
+        # Both the returned options and the log must match.
+        assert result == returned
+        assert [(r.levelname, r.getMessage())
+                for r in caplog.records] == expected
+
+    @pytest.mark.parametrize(
+        ['pds_version', 'templates', 'options', 'expectation', 'expected'],
+        [pytest.param('4', {}, ['SPK'], nullcontext(), [], id='pds4'),
+         pytest.param(
+             '3', {'maven_mission_template.pds': '--CK\n--SPK\n'},
+             ['CK', 'SPK'], nullcontext(),
+             [_PDS3_CHECK_HEADER,
+              ('INFO', '     CK is present.'),
+              ('INFO', '     SPK is present.'),
+              ('INFO', '')],
+             id='all-present'),
+         pytest.param(
+             '3', {'maven_mission_template.pds': '--CK\n'}, ['CK', 'SPK'],
+             pytest.raises(NPBError, match='^SPK not in template.$'),
+             [_PDS3_CHECK_HEADER, ('INFO', '     CK is present.')],
+             id='option-missing'),
+         pytest.param(
+             '3', {'maven_mission_template.pds': '--SPK\n'}, ['None'],
+             pytest.raises(NPBError, match='^None not in template.$'),
+             [_PDS3_CHECK_HEADER],
+             id='none-missing'),
+         # TODO: BUG; 'N/A' means there are no options, but it is looked up
+         #       in the template like any other one.
+         pytest.param(
+             '3', {'maven_mission_template.pds': '--SPK\n'}, ['N/A'],
+             pytest.raises(NPBError, match='^N/A not in template.$'),
+             [_PDS3_CHECK_HEADER],
+             id='na-missing'),
+         # TODO: BUG; the option is searched as a substring, so a longer
+         #       tag of the template satisfies it.
+         pytest.param(
+             '3', {'maven_mission_template.pds': '--SPKX\n'}, ['SPK'],
+             nullcontext(),
+             [_PDS3_CHECK_HEADER,
+              ('INFO', '     SPK is present.'),
+              ('INFO', '')],
+             id='longer-tag'),
+         pytest.param(
+             '3', {'maven_mission_template.pds': '--SPK\n'}, [],
+             nullcontext(), [_PDS3_CHECK_HEADER, ('INFO', '')],
+             id='no-options'),
+         # The template is opened even if there is nothing to look for.
+         pytest.param(
+             '3', {}, ['SPK'], pytest.raises(FileNotFoundError),
+             [_PDS3_CHECK_HEADER], id='no-template'),
+         pytest.param(
+             '3', {}, [], pytest.raises(FileNotFoundError),
+             [_PDS3_CHECK_HEADER], id='no-template-no-options')])
+    def test_check_options_in_template(
+            self, caplog: pytest.LogCaptureFixture, tmp_path: Path,
+            kernel_list: KernelList, pds_version: str,
+            templates: dict[str, str], options: list[str],
+            expectation: AbstractContextManager,
+            expected: list[tuple[str, str]]) -> None:
+        """Each option must appear in the mission template as '--<option>'.
+
+        The first missing option raises NPBError, after the earlier ones have
+        been logged. A missing template raises FileNotFoundError, and for
+        PDS4 nothing is checked.
+        """
+        # Select the archive version and write the templates of the case.
+        kernel_list.setup.pds_version = pds_version
+        for name, content in templates.items():
+            (tmp_path / 'config' / name).write_text(content, encoding='utf-8')
+
+        # Check the options, expecting an error in the failing cases.
+        with expectation:
+            kernel_list._check_options_in_template(options)
+
+        # The log shows how far the check went.
+        assert [(r.levelname, r.getMessage())
+                for r in caplog.records] == expected
 
 
 class TestKernelListCheckProducts:

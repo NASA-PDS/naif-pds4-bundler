@@ -11,14 +11,14 @@ class PDS3DocumentProduct(Product):
     """Class that represents a PDS3 Document Product.
 
     :param setup: NPB execution setup object
-    :param run_state: State of the current pipeline execution
     :param path:  PDS3 Document path
     """
 
-    def __init__(self, setup, run_state, path: str) -> None:
+    def __init__(self, setup, path: str) -> None:
         """Constructor."""
+        super().__init__(setup)
+
         self.path = path
-        self.setup = setup
         self.name = path.split(os.sep)[-1]
 
         #
@@ -39,11 +39,9 @@ class PDS3DocumentProduct(Product):
         if not same_files:
             self.new_product = False
         else:
-            self.new_product = True
-
             self._validate()
 
-        super().__init__(run_state)
+        self.derive_file_attributes()
 
     def _validate(self) -> None:
         """Try to validate the PDS3 document.

@@ -10,12 +10,14 @@ Collaborators patched at their locations inside the module under test:
   - naif_pds4_bundler.classes.collection_kernels.os.path.exists
   - naif_pds4_bundler.classes.collection_kernels.glob.glob
   - naif_pds4_bundler.classes.collection_kernels.et_to_date
-  - naif_pds4_bundler.classes.collection_kernels.spiceypy
+  - naif_pds4_bundler.classes.collection_kernels.utc_to_et
   - naif_pds4_bundler.classes.collection.Collection.set_collection_lid
 """
 import logging
 import os
-from unittest.mock import MagicMock, mock_open, patch
+from types import SimpleNamespace
+from typing import Optional
+from unittest.mock import MagicMock, call, mock_open, patch
 
 import pytest
 
@@ -23,6 +25,7 @@ from spiceypy.utils.exceptions import SpiceyPyError
 
 from pds.naif_pds4_bundler.classes.collection.collection_kernels import SpiceKernelsCollection
 from pds.naif_pds4_bundler.classes.exceptions import NPBError
+from pds.naif_pds4_bundler.utils import utc_to_et
 
 
 # ---------------------------------------------------------------------------
@@ -33,7 +36,8 @@ _SET_LID = "pds.naif_pds4_bundler.classes.collection.collection.Collection.set_c
 _EXISTS = "pds.naif_pds4_bundler.classes.collection.collection_kernels.os.path.exists"
 _GLOB = "pds.naif_pds4_bundler.classes.collection.collection_kernels.glob.glob"
 _OPEN = "builtins.open"
-_UTC2ET = "pds.naif_pds4_bundler.classes.collection.collection_kernels.spiceypy.utc2et"
+_UTC_TO_ET = (
+    "pds.naif_pds4_bundler.classes.collection.collection_kernels.utc_to_et")
 
 
 # ---------------------------------------------------------------------------
@@ -440,6 +444,422 @@ class TestSpiceKernelsCollectionDetermineMetaKernels:
             with pytest.raises(NPBError, match=message):
                 obj.determine_meta_kernels()
 
+    @pytest.mark.parametrize('pds_version', [
+        pytest.param('3', id='pds3'),
+        pytest.param('4', id='pds4'),
+    ])
+    def test_kernel_list_ignored_when_config_provides_mks(self, pds_version):
+        """Meta-kernels from the configuration replace those in the kernel list.
+
+        When 'mk_inputs' provides a meta-kernel, the '.tm' entries of the
+        kernel list are not looked up, so only the configured one is returned.
+        """
+        # A configured meta-kernel, and a kernel list with another one.
+        setup = self.make_setup(pds_version=pds_version, files="mk.tm")
+        kernels = make_kernels(["listed_v001.tm"])
+        with patch(_SET_LID):
+            obj = SpiceKernelsCollection(setup, make_bundle(), kernels)
+
+        # Determine the meta-kernels. Two lookups are allowed: the configured
+        # file, then its absence from the archive. A third would fail the test.
+        with patch(_EXISTS, side_effect=[True, False]) as exists_mock:
+            result = obj.determine_meta_kernels()
+
+        # Only the configured meta-kernel is returned, and the kernel list
+        # was never searched.
+        assert result == {"mk.tm": True}
+        assert exists_mock.call_count == 2
+
+
+# ===========================================================================
+# SpiceKernelsCollection._mk_from_config
+# ===========================================================================
+
+class TestSpiceKernelsCollectionMkFromConfig:
+    """Tests for SpiceKernelsCollection._mk_from_config."""
+
+    @staticmethod
+    def make_obj(faucet="plan", **setup_kwargs):
+        setup = _Setup(
+            pds_version="4",
+            args=MagicMock(faucet=faucet),
+            mission_start="2000-01-01T00:00:00.000Z",
+            mission_finish="2040-01-01T00:00:00.000Z",
+            **setup_kwargs,
+        )
+        with patch(_SET_LID):
+            return SpiceKernelsCollection(setup, make_bundle(), make_kernels())
+
+    @staticmethod
+    def logged(caplog):
+        return [(r.levelno, r.getMessage()) for r in caplog.records]
+
+    @pytest.mark.parametrize("files, on_disk, missing", [
+        pytest.param("a.tm", [False], "a.tm", id="single_path"),
+        pytest.param(["a.tm"], [False], "a.tm", id="one_item_list"),
+        pytest.param(
+            ["a.tm", "b.tm"], [True, False], "b.tm", id="second_of_two"),
+    ])
+    def test_raises_when_file_missing(self, files, on_disk, missing, caplog):
+        """A configured meta-kernel that is not on disk stops the run.
+
+        The error names the missing file, whether the configuration gives one
+        path or a list. Only an empty info line is logged before it, and no
+        file after the missing one is looked up.
+        """
+        # A configuration listing the files; 'on_disk' says which exist.
+        obj = self.make_obj(mk_inputs={"file": files})
+
+        # Ask for the meta-kernels, which raises on the first missing file.
+        with caplog.at_level(logging.INFO):
+            with patch(_EXISTS, side_effect=on_disk) as exists_mock:
+                with pytest.raises(NPBError) as exc_info:
+                    obj._mk_from_config()
+
+        # The error names the missing file, the lookups stopped there and the
+        # empty info line is the only thing logged.
+        assert str(exc_info.value) == (
+            f"Meta-kernel provided via configuration does not exist: {missing}")
+        assert exists_mock.call_count == len(on_disk)
+        assert self.logged(caplog) == [(logging.INFO, "")]
+
+    @pytest.mark.parametrize("files, expected", [
+        pytest.param("a.tm", {"a.tm": True}, id="single_path"),
+        pytest.param(["a.tm"], {"a.tm": True}, id="one_item_list"),
+        pytest.param(
+            ["a.tm", "b.tm"], {"a.tm": True, "b.tm": True}, id="two_files"),
+        pytest.param([], {}, id="empty_list"),
+    ])
+    def test_returns_provided_mks(self, files, expected, caplog):
+        """Existing configured meta-kernels are returned as user-provided.
+
+        Every file goes into the result with value 'True', whether the
+        configuration gives a path or a list. An empty list gives an empty
+        result without any log.
+        """
+        # A configuration whose files all exist.
+        obj = self.make_obj(mk_inputs={"file": files})
+
+        # Ask for the meta-kernels.
+        with caplog.at_level(logging.INFO), patch(_EXISTS, return_value=True):
+            result = obj._mk_from_config()
+
+        # Each file is flagged as provided and nothing is logged.
+        assert result == expected
+        assert self.logged(caplog) == []
+
+    @pytest.mark.parametrize("faucet, setup_kwargs, expected_log", [
+        pytest.param("plan", {}, [], id="no_mk_inputs"),
+        pytest.param(
+            "labels", {"mk_inputs": {"file": "a.tm"}}, [], id="labeling_mode"),
+        pytest.param(
+            "plan", {"mk_inputs": {}},
+            [(logging.WARNING, "-- Configuration item mk_inputs is empty.")],
+            id="mk_inputs_without_file"),
+    ])
+    def test_returns_empty(self, faucet, setup_kwargs, expected_log, caplog):
+        """No meta-kernel is taken when the configuration gives none to use.
+
+        This happens when there is no 'mk_inputs' item, when running in
+        labeling mode even if files are given, and when 'mk_inputs' has no
+        'file' entry (which also logs a warning). No file is looked up in
+        any of them.
+        """
+        # A setup for each of the situations in which nothing can be taken.
+        obj = self.make_obj(faucet=faucet, **setup_kwargs)
+
+        # Ask for the meta-kernels.
+        with caplog.at_level(logging.INFO), patch(_EXISTS) as exists_mock:
+            result = obj._mk_from_config()
+
+        # Nothing is returned or looked up, and only the expected log appears.
+        assert result == {}
+        assert not exists_mock.called
+        assert self.logged(caplog) == expected_log
+
+
+# ===========================================================================
+# SpiceKernelsCollection._mk_from_kernel_list
+# ===========================================================================
+
+class TestSpiceKernelsCollectionMkFromKernelList:
+    """Tests for SpiceKernelsCollection._mk_from_kernel_list."""
+
+    @staticmethod
+    def make_obj(kernel_list, kernels_directory):
+        setup = _Setup(
+            pds_version="4",
+            kernels_directory=kernels_directory,
+            mission_start="2000-01-01T00:00:00.000Z",
+            mission_finish="2040-01-01T00:00:00.000Z",
+        )
+        with patch(_SET_LID):
+            return SpiceKernelsCollection(
+                setup, make_bundle(), make_kernels(kernel_list))
+
+    @pytest.mark.parametrize(
+        "kernel_list, kernels_directory, on_disk, expected, expected_log", [
+            pytest.param(
+                ["a.tm"], ["/k1", "/k2"], [True],
+                {"/k1/mk/a.tm": True}, [], id="found_first_dir"),
+            pytest.param(
+                ["a.tm"], ["/k1", "/k2"], [False, True],
+                {"/k2/mk/a.tm": True}, [], id="found_second_dir"),
+            pytest.param(
+                ["a.tm"], ["/k1", "/k2"], [False, False],
+                {"a.tm": False},
+                [(logging.INFO,
+                  "-- a.tm not provided as input in kernels directory.")],
+                id="missing_everywhere"),
+            pytest.param(
+                ["naif.tls"], ["/k1"], [], {}, [], id="non_tm_ignored"),
+            pytest.param(
+                ["naif.tls", "a.tm", "b.tm"], ["/k1"], [True, False],
+                {"/k1/mk/a.tm": True, "b.tm": False},
+                [(logging.INFO,
+                  "-- b.tm not provided as input in kernels directory.")],
+                id="mixed"),
+            pytest.param(
+                ["a.tm"], [], [], {"a.tm": False},
+                [(logging.INFO,
+                  "-- a.tm not provided as input in kernels directory.")],
+                id="no_directories"),
+            pytest.param([], ["/k1"], [], {}, [], id="empty_list"),
+        ])
+    def test_returns_kernel_list_mks(
+            self, kernel_list, kernels_directory, on_disk, expected,
+            expected_log, caplog):
+        """The '.tm' entries of the kernel list are looked up by directory.
+
+        Those found under 'mk' in a kernels directory are returned by path
+        with value 'True', and the search stops at the first directory that
+        has them. Those found nowhere are returned by name with value
+        'False' and an info line. Other kernels are ignored.
+        """
+        # A kernel list and the kernels directories to search it in.
+        obj = self.make_obj(kernel_list, kernels_directory)
+
+        # Look the meta-kernels up; 'on_disk' says which lookups succeed.
+        with caplog.at_level(logging.INFO):
+            with patch(_EXISTS, side_effect=on_disk) as exists_mock:
+                result = obj._mk_from_kernel_list()
+
+        # The result and the log are the expected ones, and no more lookups
+        # were made than needed.
+        assert result == expected
+        assert [(r.levelno, r.getMessage()) for r in caplog.records] == (
+            expected_log)
+        assert exists_mock.call_count == len(on_disk)
+
+
+# ===========================================================================
+# SpiceKernelsCollection._is_single_version_only_mk_template
+# ===========================================================================
+
+def _mk_template(names=None, **overrides):
+    """Build an 'mk' configuration item with one name entry per pattern."""
+    names = names or [
+        {"pattern": {"#text": "VERSION", "@length": "3"}}]
+    return [{"@name": "test_$VERSION.tm", "name": names, **overrides}]
+
+
+class TestSpiceKernelsCollectionIsSingleVersionOnlyMkTemplate:
+    """Tests for SpiceKernelsCollection._is_single_version_only_mk_template."""
+
+    @pytest.mark.parametrize("mk, expected", [
+        pytest.param(_mk_template(), True, id="single_version_pattern"),
+        pytest.param([], False, id="no_mks"),
+        pytest.param(
+            _mk_template() + _mk_template(), False, id="multiple_mks"),
+        pytest.param(
+            _mk_template(names=[
+                {"pattern": {"#text": "VERSION", "@length": "3"}},
+                {"pattern": {"#text": "VERSION", "@length": "2"}}]),
+            False, id="multiple_names"),
+        pytest.param(
+            _mk_template(names=[
+                {"pattern": {"#text": "VERSION", "@length": "3"},
+                 "@extra": "x"}]),
+            False, id="name_with_extra_keys"),
+        pytest.param(
+            _mk_template(names=[
+                {"pattern": [{"#text": "VERSION", "@length": "3"},
+                             {"#text": "YEAR", "@length": "4"}]}]),
+            False, id="two_patterns"),
+        pytest.param(
+            _mk_template(names=[{"pattern": {"#text": "VERSION"}}]),
+            False, id="pattern_without_length"),
+        pytest.param(
+            _mk_template(names=[
+                {"pattern": {"#text": "YEAR", "@length": "4"}}]),
+            False, id="pattern_not_version"),
+    ])
+    def test_detects_single_version_only_template(self, mk, expected):
+        """Only one meta-kernel named with a lone 'VERSION' pattern qualifies.
+
+        Several meta-kernels, several names, extra keys in the name, two
+        patterns, a pattern without length, and a pattern other than
+        'VERSION' are all rejected.
+        """
+        # An 'mk' configuration item with the shape of each case.
+
+        # Ask whether it is a single version-only template.
+        result = SpiceKernelsCollection._is_single_version_only_mk_template(mk)
+
+        # Only the supported shape is accepted.
+        assert result is expected
+
+
+# ===========================================================================
+# SpiceKernelsCollection._mk_synthesized_from_template
+# ===========================================================================
+
+class TestSpiceKernelsCollectionMkSynthesizedFromTemplate:
+    """Tests for SpiceKernelsCollection._mk_synthesized_from_template."""
+
+    @staticmethod
+    def make_obj(faucet="plan", **setup_kwargs):
+        setup = _Setup(
+            pds_version="4",
+            args=MagicMock(faucet=faucet),
+            mission_acronym="test",
+            bundle_directory="/fake/bundle",
+            mission_start="2000-01-01T00:00:00.000Z",
+            mission_finish="2040-01-01T00:00:00.000Z",
+            **setup_kwargs,
+        )
+        with patch(_SET_LID):
+            return SpiceKernelsCollection(setup, make_bundle(), make_kernels())
+
+    @pytest.mark.parametrize(
+        "faucet, setup_kwargs, products, in_bundle, expected, lookups", [
+            pytest.param(
+                "plan", {"mk": _mk_template()}, [MagicMock()], False,
+                {"test_001.tm": False}, 1, id="synthesized"),
+            pytest.param(
+                "plan",
+                {"mk": _mk_template(names=[
+                    {"pattern": {"#text": "VERSION", "@length": "2"}}])},
+                [MagicMock()], False,
+                {"test_01.tm": False}, 1, id="version_length_respected"),
+            pytest.param(
+                "plan", {"mk": _mk_template()}, [MagicMock()], True,
+                {}, 1, id="already_in_bundle"),
+            pytest.param(
+                "plan", {"mk": _mk_template()}, [], False,
+                {}, 0, id="no_products"),
+            pytest.param(
+                "labels", {"mk": _mk_template()}, [MagicMock()], False,
+                {}, 0, id="labeling_mode"),
+            pytest.param(
+                "plan", {}, [MagicMock()], False,
+                {}, 0, id="no_mk_configuration"),
+            pytest.param(
+                "plan",
+                {"mk": _mk_template(names=[
+                    {"pattern": {"#text": "YEAR", "@length": "4"}}])},
+                [MagicMock()], False,
+                {}, 0, id="unsupported_template"),
+        ])
+    def test_synthesizes_mk_from_template(
+            self, faucet, setup_kwargs, products, in_bundle, expected,
+            lookups):
+        """A meta-kernel name is built only from a version-only template.
+
+        With products in the collection and outside labeling mode, the first
+        version of the template is returned with value 'False', padded to the
+        configured length. Nothing is returned when that meta-kernel is
+        already in the bundle, when there are no products, in labeling mode,
+        without an 'mk' configuration or with an unsupported template.
+        """
+        # A collection with the configuration and products of each case.
+        obj = self.make_obj(faucet=faucet, **setup_kwargs)
+        obj.product = products
+
+        # Build the name; 'in_bundle' says if the archive already has it.
+        with patch(_EXISTS, return_value=in_bundle) as exists_mock:
+            result = obj._mk_synthesized_from_template()
+
+        # The expected name, looked up in the bundle only when one is built.
+        assert result == expected
+        assert exists_mock.call_count == lookups
+
+
+# ===========================================================================
+# SpiceKernelsCollection._assert_mks_absent
+# ===========================================================================
+
+class TestSpiceKernelsCollectionAssertMksAbsent:
+    """Tests for SpiceKernelsCollection._assert_mks_absent."""
+
+    @staticmethod
+    def make_obj(pds_version):
+        setup = _Setup(
+            pds_version=pds_version,
+            mission_acronym="test",
+            volume_id="test",
+            bundle_directory="/fake/bundle",
+            mission_start="2000-01-01T00:00:00.000Z",
+            mission_finish="2040-01-01T00:00:00.000Z",
+        )
+        with patch(_SET_LID):
+            return SpiceKernelsCollection(setup, make_bundle(), make_kernels())
+
+    @pytest.mark.parametrize("pds_version, mks, on_disk, archived", [
+        pytest.param(
+            "3", {"mk.tm": True}, ("mk.tm",),
+            "/fake/bundle/test/extras/mk/mk.tm", id="pds3"),
+        pytest.param(
+            "4", {"mk.tm": True}, ("mk.tm",),
+            "/fake/bundle/test_spice/spice_kernels/mk/mk.tm", id="pds4"),
+        # Both exist and 'b.tm' comes first in the dictionary, so only sorting
+        # makes 'a.tm' the one reported.
+        pytest.param(
+            "4", {"b.tm": True, "a.tm": True}, ("a.tm", "b.tm"),
+            "/fake/bundle/test_spice/spice_kernels/mk/a.tm", id="sorted_order"),
+    ])
+    def test_raises_when_mk_exists(self, pds_version, mks, on_disk, archived):
+        """A meta-kernel already in the archive stops the run.
+
+        The error gives the archive path, which is under the PDS3 'extras'
+        or the PDS4 'spice_kernels' directory. When several exist, the first
+        in alphabetical order is the one reported.
+        """
+        # A collection for the PDS version.
+        obj = self.make_obj(pds_version)
+
+        # Check the meta-kernels, where only those in 'on_disk' exist.
+        with patch(_EXISTS, side_effect=lambda path: path.endswith(on_disk)):
+            with pytest.raises(NPBError) as exc_info:
+                obj._assert_mks_absent(mks)
+
+        # The error carries the archive path of the first one by name.
+        message = f"MK already exists in the archive: {archived}"
+        assert str(exc_info.value) == message
+
+    @pytest.mark.parametrize("pds_version", [
+        pytest.param("3", id="pds3"),
+        pytest.param("4", id="pds4"),
+    ])
+    @pytest.mark.parametrize("mks", [
+        pytest.param({}, id="no_mks"),
+        pytest.param({"mk.tm": True, "other.tm": False}, id="two_mks"),
+    ])
+    def test_passes_when_no_mk_exists(self, pds_version, mks):
+        """Nothing is raised when none of the meta-kernels is in the archive.
+
+        Every meta-kernel is looked up, and an empty dictionary looks up none.
+        """
+        # A collection for the PDS version.
+        obj = self.make_obj(pds_version)
+
+        # Check the meta-kernels, none of which exist in the archive.
+        with patch(_EXISTS, return_value=False) as exists_mock:
+            obj._assert_mks_absent(mks)
+
+        # One lookup per meta-kernel, and no error was raised getting here.
+        assert exists_mock.call_count == len(mks)
+
 
 # ===========================================================================
 # SpiceKernelsCollection.set_increment_times.
@@ -757,12 +1177,12 @@ class TestSpiceKernelsCollectionSetIncrementTimes:
         assert "Previous bundle not found" in caplog.text
 
     # ------------------------------------------------------------------ #
-    # spiceypy / et_to_date try block                                     #
+    # utc_to_et / et_to_date try block                                   #
     # ------------------------------------------------------------------ #
 
     def test_spiceypy_failure_logs_lsk_warning(self, caplog):
-        """spiceypy.utc2et raises SpiceyPyError (no LSK loaded) → LSK warning
-        logged, increment times left unchanged."""
+        """A SpiceyPyError from 'utc_to_et', as raised with no LSK loaded, logs
+        the LSK warning and leaves the increment times unchanged."""
         import logging
         setup = self._plain_setup(
             increment_start="2010-001T00:00:00.000Z",
@@ -774,12 +1194,396 @@ class TestSpiceKernelsCollectionSetIncrementTimes:
 
         with (caplog.at_level(logging.WARNING),
               patch(_GLOB, return_value=[]),
-              patch(_UTC2ET, side_effect=SpiceyPyError("SPICE(NOLEAPSECONDS)"))):
+              patch(_UTC_TO_ET,
+                    side_effect=SpiceyPyError("SPICE(NOLEAPSECONDS)"))):
             obj.set_increment_times()
 
         assert "leapseconds kernel" in caplog.text
         assert obj.increment_start == "2010-001T00:00:00.000Z"
         assert obj.increment_finish == "2020-001T00:00:00.000Z"
+
+    def test_calls_each_phase_in_order_and_stores_the_result(self):
+        """Each phase gets the times the previous one returned, and what the
+        last one returns ends up in increment_start / increment_finish."""
+        # Build the collection and replace the three phases by stand-ins that
+        # return times we can tell apart
+        with patch(_SET_LID):
+            obj = SpiceKernelsCollection(
+                self._plain_setup(), make_bundle(), make_kernels())
+        phases = MagicMock()
+        phases.initial.return_value = ("start 1", "finish 1")
+        phases.correct.return_value = ("start 2", "finish 2")
+        phases.normalise.return_value = ("start 3", "finish 3")
+
+        # Run the method with the stand-ins in place of the real phases
+        with patch.object(
+                SpiceKernelsCollection, "_initial_increment_times",
+                phases.initial), \
+             patch.object(
+                SpiceKernelsCollection, "_correct_from_previous_bundle",
+                phases.correct), \
+             patch.object(
+                SpiceKernelsCollection, "_normalise_increment_times",
+                phases.normalise):
+            obj.set_increment_times()
+
+        # Every phase ran once, in order, fed with the previous result, and
+        # the times of the last one were the ones stored
+        assert phases.mock_calls == [
+            call.initial(),
+            call.correct("start 1", "finish 1"),
+            call.normalise("start 2", "finish 2"),
+        ]
+        assert obj.increment_start == "start 3"
+        assert obj.increment_finish == "finish 3"
+
+
+# ===========================================================================
+# Helpers shared by the increment time phase tests.
+# ===========================================================================
+
+def _t(year: int) -> str:
+    """Return a label style time for the first day of the given year."""
+    return f"{year}-001T00:00:00.000Z"
+
+
+def _make_increment_collection(**setup_extra: str) -> SpiceKernelsCollection:
+    """Return a collection whose setup holds only what the phases read."""
+    attrs = {
+        'pds_version': "4",
+        'args': MagicMock(faucet="plan"),
+        'mission_start': _t(2000),
+        'mission_finish': _t(2040),
+        'mission_acronym': "test",
+        'bundle_directory': "/fake/bundle",
+        'staging_directory': "/fake/staging",
+        'date_format': "maklabel"}
+    attrs.update(setup_extra)
+    with patch(_SET_LID):
+        return SpiceKernelsCollection(
+            _Setup(**attrs), make_bundle(), make_kernels())
+
+
+def _logged(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str]]:
+    """Return the (level, message) pairs logged so far, in order."""
+    return [(rec.levelname, rec.getMessage()) for rec in caplog.records]
+
+
+# ===========================================================================
+# SpiceKernelsCollection._initial_increment_times
+# ===========================================================================
+
+_NO_MK = ("WARNING", "-- No Meta-kernels found to determine increment times.")
+
+
+def _using_mk(name: str) -> tuple[str, str]:
+    return ("INFO", f"-- Using MK: {name} to determine increment coverage.")
+
+
+def _config_start(time: str) -> tuple[str, str]:
+    # The code logs the word 'stop' for the configured start time.
+    return ("INFO", f"   Increment stop time set to: {time} "
+                    "as provided from configuration file")
+
+
+def _config_finish(time: str) -> tuple[str, str]:
+    return ("INFO", f"   Increment finish time set to: {time} "
+                    "as provided from configuration file")
+
+
+# The mission times of _make_increment_collection are the 2000 and 2040 ones.
+_START_FALLBACK = [
+    ("WARNING", "-- No increment start time provided via configuration. "
+                "Mission start time will be used:"),
+    ("WARNING", f"   {_t(2000)}"),
+]
+_FINISH_FALLBACK = [
+    ("WARNING", "-- No increment finish time provided via configuration. "
+                "Mission stop time will be used:"),
+    ("WARNING", f"   {_t(2040)}"),
+]
+
+
+def _mk(name: str, start: Optional[str], stop: Optional[str]) -> dict:
+    """Return the attributes of a meta-kernel product that sets coverage."""
+    return {"name": name, "mk_sets_coverage": True,
+            "start_time": start, "stop_time": stop}
+
+
+class TestSpiceKernelsCollectionInitialIncrementTimes:
+    """Tests for SpiceKernelsCollection._initial_increment_times"""
+
+    @pytest.mark.parametrize(
+        "products, setup_extra, expected_times, expected_log", [
+            pytest.param(
+                [_mk("a.tm", _t(2012), _t(2018)),
+                 _mk("b.tm", _t(2010), _t(2020))],
+                {}, (_t(2010), _t(2020)), [_using_mk("a.tm"), _using_mk("b.tm")],
+                id="meta-kernels-earliest-start-latest-stop"),
+            pytest.param(
+                [_mk("a.tm", _t(2010), _t(2020)),
+                 {"name": "b.tm", "mk_sets_coverage": False,
+                  "start_time": _t(2005), "stop_time": _t(2030)}],
+                {}, (_t(2010), _t(2020)), [_using_mk("a.tm")],
+                id="meta-kernel-with-coverage-false-is-ignored"),
+            pytest.param(
+                [_mk("a.tm", _t(2010), _t(2020)),
+                 {"name": "b.tm",
+                  "start_time": _t(2005), "stop_time": _t(2030)}],
+                {}, (_t(2010), _t(2020)), [_using_mk("a.tm")],
+                id="meta-kernel-without-coverage-attribute-is-ignored"),
+            pytest.param(
+                [], {}, (_t(2000), _t(2040)),
+                [_NO_MK] + _START_FALLBACK + _FINISH_FALLBACK,
+                id="no-meta-kernel-no-configuration"),
+            pytest.param(
+                [], {"increment_start": _t(2005)},
+                (_t(2005), _t(2040)),
+                [_NO_MK, _config_start(_t(2005))] + _FINISH_FALLBACK,
+                id="no-meta-kernel-configuration-start-only"),
+            pytest.param(
+                [], {"increment_finish": _t(2025)},
+                (_t(2000), _t(2025)),
+                [_NO_MK, _config_finish(_t(2025))] + _START_FALLBACK,
+                id="no-meta-kernel-configuration-finish-only"),
+            pytest.param(
+                [], {"increment_start": "", "increment_finish": ""},
+                (_t(2000), _t(2040)),
+                [_NO_MK, _config_start(""), _config_finish("")]
+                + _START_FALLBACK + _FINISH_FALLBACK,
+                id="no-meta-kernel-empty-configuration"),
+            pytest.param(
+                [_mk("a.tm", _t(2010), _t(2020)),
+                 {"name": "b.tm", "mk_sets_coverage": True}],
+                {}, (_t(2000), _t(2040)),
+                [_using_mk("a.tm"), _NO_MK]
+                + _START_FALLBACK + _FINISH_FALLBACK,
+                id="meta-kernel-without-times"),
+            pytest.param(
+                [_mk("a.tm", _t(2010), _t(2020)),
+                 _mk("b.tm", None, _t(2021))],
+                {}, (_t(2000), _t(2040)),
+                [_using_mk("a.tm"), _using_mk("b.tm"), _NO_MK]
+                + _START_FALLBACK + _FINISH_FALLBACK,
+                id="meta-kernel-with-none-start"),
+            pytest.param(
+                [_mk("a.tm", _t(2010), _t(2020)),
+                 _mk("b.tm", _t(2012), None)],
+                {}, (_t(2010), _t(2040)),
+                [_using_mk("a.tm"), _using_mk("b.tm"), _NO_MK]
+                + _FINISH_FALLBACK,
+                id="meta-kernel-with-none-stop-keeps-start"),
+            pytest.param(
+                [_mk("a.tm", _t(2010), _t(2020)),
+                 _mk("b.tm", _t(2012), None)],
+                {"increment_start": _t(2005)},
+                (_t(2005), _t(2040)),
+                [_using_mk("a.tm"), _using_mk("b.tm"), _NO_MK,
+                 _config_start(_t(2005))] + _FINISH_FALLBACK,
+                id="meta-kernel-with-none-stop-configuration-start"),
+        ])
+    def test_initial_times(
+            self, caplog, products, setup_extra, expected_times, expected_log):
+        """The times come from the meta-kernels, else the configuration, else
+        the mission, and each source logs what it used."""
+        # Give the collection the products of the case. They are plain
+        # namespaces, so an attribute the case leaves out is really missing.
+        obj = _make_increment_collection(**setup_extra)
+        obj.product = [SimpleNamespace(**prod) for prod in products]
+
+        # Pick the first times
+        with caplog.at_level(logging.INFO):
+            times = obj._initial_increment_times()
+
+        # The times and the complete log, in the order it was written
+        assert times == expected_times
+        assert _logged(caplog) == expected_log
+
+
+# ===========================================================================
+# SpiceKernelsCollection._correct_from_previous_bundle
+# ===========================================================================
+
+_LABEL_PATH = ["/fake/bundle/test_spice/bundle_test_spice_v001.xml"]
+_PREVIOUS_LINE = ("INFO", "-- Previous bundle increment interval is:")
+_START_CORRECTED = (
+    "INFO", "-- Increment start corrected from previous bundle.")
+_START_NOT_USED = (
+    "WARNING", "-- Increment start from previous bundle not used.")
+# The finish message is logged with 'form' instead of 'from'.
+_FINISH_CORRECTED = (
+    "WARNING", "-- Increment finish corrected form previous bundle.")
+_NOT_FOUND = ("WARNING", "-- Previous bundle not found.")
+
+
+def _previous_interval(
+        start: Optional[str], finish: Optional[str]) -> tuple[str, str]:
+    return ("INFO", f"   {start} - {finish}")
+
+
+def _label(start: Optional[str] = None, stop: Optional[str] = None) -> str:
+    """Return the text of a label holding only the given time tags."""
+    tags = [("start_date_time", start), ("stop_date_time", stop)]
+    return "".join(
+        f"<{tag}>{value}</{tag}>\n" for tag, value in tags if value)
+
+
+class TestSpiceKernelsCollectionCorrectFromPreviousBundle:
+    """Tests for SpiceKernelsCollection._correct_from_previous_bundle"""
+
+    @pytest.mark.parametrize(
+        "label, open_error, labels, expected_times, expected_log", [
+            pytest.param(
+                _label(_t(2005), _t(2015)), None, _LABEL_PATH,
+                (_t(2005), _t(2020)),
+                [_PREVIOUS_LINE, _previous_interval(_t(2005), _t(2015)),
+                 _START_CORRECTED],
+                id="previous-start-earlier"),
+            pytest.param(
+                _label(_t(2012), _t(2015)), None, _LABEL_PATH,
+                (_t(2010), _t(2020)),
+                [_PREVIOUS_LINE, _previous_interval(_t(2012), _t(2015)),
+                 _START_NOT_USED],
+                id="previous-start-later"),
+            pytest.param(
+                _label(_t(2010), _t(2020)), None, _LABEL_PATH,
+                (_t(2010), _t(2020)),
+                [_PREVIOUS_LINE, _previous_interval(_t(2010), _t(2020))],
+                id="previous-interval-equal"),
+            pytest.param(
+                _label(_t(2010), _t(2030)), None, _LABEL_PATH,
+                (_t(2010), _t(2030)),
+                [_PREVIOUS_LINE, _previous_interval(_t(2010), _t(2030)),
+                 _FINISH_CORRECTED],
+                id="previous-finish-later"),
+            pytest.param(
+                _label(_t(2005), _t(2030)), None, _LABEL_PATH,
+                (_t(2005), _t(2030)),
+                [_PREVIOUS_LINE, _previous_interval(_t(2005), _t(2030)),
+                 _START_CORRECTED, _FINISH_CORRECTED],
+                id="previous-interval-wider-both-ends"),
+            pytest.param(
+                "", None, [],
+                (_t(2010), _t(2020)), [_NOT_FOUND],
+                id="no-previous-label"),
+            pytest.param(
+                "", OSError("denied"), _LABEL_PATH,
+                (_t(2010), _t(2020)), [_NOT_FOUND],
+                id="label-unreadable"),
+            pytest.param(
+                "", UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte"),
+                _LABEL_PATH,
+                (_t(2010), _t(2020)), [_NOT_FOUND],
+                id="label-not-utf8"),
+            pytest.param(
+                _label(start=_t(2005)), None, _LABEL_PATH,
+                (_t(2005), _t(2020)),
+                [_PREVIOUS_LINE, _previous_interval(_t(2005), None),
+                 _START_CORRECTED, _NOT_FOUND],
+                id="label-with-start-only-keeps-corrected-start"),
+            pytest.param(
+                _label(stop=_t(2030)), None, _LABEL_PATH,
+                (_t(2010), _t(2020)),
+                [_PREVIOUS_LINE, _previous_interval(None, _t(2030)), _NOT_FOUND],
+                id="label-with-stop-only-changes-nothing"),
+        ])
+    def test_correct_from_previous_bundle(
+            self, caplog, label, open_error, labels,
+            expected_times, expected_log):
+        """The times are widened with the previous label when it covers more,
+        and are returned as they stand when it can't be used."""
+        # Fake the label file with the text of the case. A case with an error
+        # makes opening it fail instead, and 'None' leaves it opening fine.
+        obj = _make_increment_collection()
+        opened = mock_open(read_data=label)
+        opened.side_effect = open_error
+
+        # Correct the times 2010 - 2020 while the glob finds the case's labels
+        with caplog.at_level(logging.INFO), \
+             patch(_GLOB, return_value=labels), \
+             patch(_OPEN, opened):
+            times = obj._correct_from_previous_bundle(_t(2010), _t(2020))
+
+        # The times that came back and the complete log, in order
+        assert times == expected_times
+        assert _logged(caplog) == expected_log
+
+    def test_looks_for_labels_in_the_mission_bundle_directory(self):
+        """The previous labels are searched as bundle_<acronym>_spice_v* in
+        the <acronym>_spice folder of the bundle directory."""
+        # A collection for the mission 'test', in the bundle directory
+        # '/fake/bundle'
+        obj = _make_increment_collection()
+
+        # Correct the times while the glob finds nothing
+        with patch(_GLOB, return_value=[]) as glob_mock:
+            obj._correct_from_previous_bundle(_t(2010), _t(2020))
+
+        # The glob was asked for the labels of that mission and folder only
+        glob_mock.assert_called_once_with(
+            os.sep.join(["/fake/bundle", "test_spice",
+                         "bundle_test_spice_v*"]))
+
+
+# ===========================================================================
+# SpiceKernelsCollection._normalise_increment_times
+# ===========================================================================
+
+_INTERVAL_LINE = (
+    "INFO", "-- Increment interval for collection and bundle set to:")
+_LSK_WARNING = (
+    "WARNING", "-- A leapseconds kernel (LSK) has not been loaded. "
+              "Increment start/finish times will not be corrected.")
+
+
+class TestSpiceKernelsCollectionNormaliseIncrementTimes:
+    """Tests for SpiceKernelsCollection._normalise_increment_times"""
+
+    @pytest.mark.parametrize(
+        "date_format, conversion_error, expected_times, expected_log", [
+            pytest.param(
+                "maklabel", None,
+                ("2010-01-01T00:00:00Z", "2020-01-01T00:00:00Z"),
+                [_INTERVAL_LINE,
+                 ("INFO", "   2010-01-01T00:00:00Z - 2020-01-01T00:00:00Z"),
+                 ("INFO", "")],
+                id="maklabel-format"),
+            pytest.param(
+                "infomod2", None,
+                ("2010-01-01T00:00:00.000Z", "2020-01-01T00:00:00.000Z"),
+                [_INTERVAL_LINE,
+                 ("INFO", "   2010-01-01T00:00:00.000Z - "
+                          "2020-01-01T00:00:00.000Z"),
+                 ("INFO", "")],
+                id="infomod2-format"),
+            pytest.param(
+                "maklabel", SpiceyPyError("SPICE(NOLEAPSECONDS)"),
+                (_t(2010), _t(2020)),
+                [_LSK_WARNING, _INTERVAL_LINE,
+                 ("INFO", f"   {_t(2010)} - {_t(2020)}"),
+                 ("INFO", "")],
+                id="no-lsk-keeps-times-unconverted"),
+        ])
+    def test_normalise_increment_times(
+            self, lsk, caplog, date_format, conversion_error,
+            expected_times, expected_log):
+        """The times are converted to the configured format; without an LSK
+        they are kept as they came and a warning is logged first. The final
+        interval is logged either way."""
+        # A collection with the date format of the case
+        obj = _make_increment_collection(date_format=date_format)
+
+        # Convert the times 2010 - 2020. The mock only wraps 'utc_to_et': with
+        # no error the real function runs, otherwise it fails as it does when
+        # no LSK is loaded.
+        with caplog.at_level(logging.INFO), \
+             patch(_UTC_TO_ET, side_effect=conversion_error,
+                   wraps=utc_to_et):
+            times = obj._normalise_increment_times(_t(2010), _t(2020))
+
+        # The converted (or untouched) times and the complete log, in order
+        assert times == expected_times
+        assert _logged(caplog) == expected_log
 
 
 # ===========================================================================

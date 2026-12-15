@@ -36,6 +36,17 @@ from ..classes.setup import Setup
 from ..utils.types.datatypes import PipelineArgs
 
 
+def _write_label(run_state: RunState, product, label_cls) -> None:
+    """Build, write and register the label of a product.
+
+    :param run_state: Run state the label file gets registered in.
+    :param product: Product to label.
+    :param label_cls: Label class to build the label with.
+    """
+    product.label = label_cls(product)
+    run_state.register_label_file(product.label.write_label())
+
+
 def run_pipeline(args: PipelineArgs) -> None:
     """NAIF PDS4 Bundler pipeline for the archive generation.
 
@@ -143,7 +154,7 @@ def run_pipeline(args: PipelineArgs) -> None:
         # * Generate the Release Plan object.
         # TODO: Should this one be renamed to 'Release Plan generation'?
         log_step(setup, run_state, title='Kernel List generation')
-        release_plan = ReleasePlan(setup, run_state)
+        release_plan = ReleasePlan(setup)
 
         #
         #    * If a plan file is provided it is processed otherwise a plan is
@@ -155,9 +166,12 @@ def run_pipeline(args: PipelineArgs) -> None:
         if not args.kerlist:
             if not args.plan or (".plan" not in args.plan):
 
-                # Stop the execution if we cannot write a release plan when we are
-                # running on "labels" mode.
-                if not release_plan.write_plan() and (args.faucet == "labels"):
+                # The plan is always written, but it is only added to the
+                # list of generated files when it has kernels. Without
+                # kernels, stop the execution when running on "labels" mode.
+                if release_plan.write_plan():
+                    run_state.add_file(str(release_plan.plan_path))
+                elif args.faucet == "labels":
                     return
             else:
                 release_plan.read_plan(Path(args.plan))
@@ -251,36 +265,32 @@ def run_pipeline(args: PipelineArgs) -> None:
                 # orbnum file name is updated.
                 #
                 orbnum_product = OrbnumFileProduct(
-                    setup, run_state, kernel, miscellaneous_collection,
+                    setup, kernel, miscellaneous_collection,
                     spice_kernels_collection)
+                run_state.register_product(orbnum_product)
 
                 # Labeling used to happen inside OrbnumFileProduct itself, PDS4
                 # only -- there's no PDS3 label for orbnum files.
                 if setup.pds_version == "4":
                     logging.info('-- Labeling %s...', orbnum_product.name)
-                    orbnum_product.label = OrbnumFilePDS4Label(orbnum_product)
-                    run_state.register_label_file(
-                        orbnum_product.label.write_label())
+                    _write_label(run_state, orbnum_product, OrbnumFilePDS4Label)
 
                 miscellaneous_collection.add(orbnum_product)
 
             elif ".tm" not in kernel.lower():
-                kernel_product = SpiceKernelProduct(setup, run_state, kernel,
+                kernel_product = SpiceKernelProduct(setup, kernel,
                                                     spice_kernels_collection)
+                run_state.register_product(kernel_product)
 
                 # Labeling used to happen inside SpiceKernelProduct itself; it's
                 # picked here now, same PDS3/PDS4 choice as before.
                 logging.info('-- Labeling %s...', kernel_product.name)
 
                 if setup.pds_version == "4":
-                    kernel_product.label = SpiceKernelPDS4Label(kernel_product)
-                    run_state.register_label_file(
-                        kernel_product.label.write_label())
+                    _write_label(run_state, kernel_product, SpiceKernelPDS4Label)
 
                 else:
-                    kernel_product.label = SpiceKernelPDS3Label(kernel_product)
-                    run_state.register_label_file(
-                        kernel_product.label.write_label())
+                    _write_label(run_state, kernel_product, SpiceKernelPDS3Label)
                     kernel_product.insert_label()
 
                 spice_kernels_collection.add(kernel_product)
@@ -293,9 +303,10 @@ def run_pipeline(args: PipelineArgs) -> None:
         if meta_kernels:
             for mk in sorted(meta_kernels):
                 meta_kernel = MetaKernelProduct(
-                    setup, run_state, mk, spice_kernels_collection,
+                    setup, mk, spice_kernels_collection,
                     user_input=meta_kernels[mk]
                 )
+                run_state.register_product(meta_kernel)
 
                 if setup.pds_version == "4":
 
@@ -303,9 +314,7 @@ def run_pipeline(args: PipelineArgs) -> None:
                     # PDS4 only -- there's no PDS3 meta-kernel label.
                     logging.info('')
                     logging.info('-- Labeling meta-kernel: %s...', meta_kernel.name)
-                    meta_kernel.label = MetaKernelPDS4Label(meta_kernel)
-                    run_state.register_label_file(
-                        meta_kernel.label.write_label())
+                    _write_label(run_state, meta_kernel, MetaKernelPDS4Label)
 
                     spice_kernels_collection.add(meta_kernel)
 
@@ -370,21 +379,23 @@ def run_pipeline(args: PipelineArgs) -> None:
             # label classes are both picked here.
             if setup.pds_version == "4":
                 spice_kernels_collection_inventory = InventoryPDS4Product(
-                    setup, run_state, spice_kernels_collection
+                    setup, spice_kernels_collection
                 )
-                spice_kernels_collection_inventory.label = InventoryPDS4Label(
-                    spice_kernels_collection_inventory, spice_kernels_collection)
-                run_state.register_label_file(
-                    spice_kernels_collection_inventory.label.write_label())
+                run_state.register_product(spice_kernels_collection_inventory)
+                _write_label(
+                    run_state,
+                    spice_kernels_collection_inventory,
+                    InventoryPDS4Label)
 
             else:
                 spice_kernels_collection_inventory = InventoryPDS3Product(
-                    setup, run_state, spice_kernels_collection
+                    setup, spice_kernels_collection
                 )
-                spice_kernels_collection_inventory.label = InventoryPDS3Label(
-                    spice_kernels_collection_inventory, spice_kernels_collection)
-                run_state.register_label_file(
-                    spice_kernels_collection_inventory.label.write_label())
+                run_state.register_product(spice_kernels_collection_inventory)
+                _write_label(
+                    run_state,
+                    spice_kernels_collection_inventory,
+                    InventoryPDS3Label)
 
                 # Must come after the label is written above, not before: this
                 # copies index.lbl, which that write produces.
@@ -396,14 +407,15 @@ def run_pipeline(args: PipelineArgs) -> None:
             #
             # * Generate the Document Collection.
             #
-            document_collection = DocumentCollection(setup, run_state, bundle)
+            document_collection = DocumentCollection(setup, bundle)
             document_collection.set_collection_vid()
 
             #
             # * Generate of SPICEDS document.
             #
             log_step(setup, run_state, title='Processing spiceds file')
-            spiceds = SpicedsProduct(setup, run_state, document_collection)
+            spiceds = SpicedsProduct(setup, document_collection)
+            run_state.register_product(spiceds)
 
             #
             # * If the SPICEDS document is generated, generate the
@@ -413,8 +425,7 @@ def run_pipeline(args: PipelineArgs) -> None:
                 # Labeling used to happen inside SpicedsProduct itself, under
                 # the same generated check -- a spiceds file that hasn't changed
                 # since the last release isn't relabeled.
-                spiceds.label = DocumentPDS4Label(spiceds, document_collection)
-                run_state.register_label_file(spiceds.label.write_label())
+                _write_label(run_state, spiceds, DocumentPDS4Label)
 
                 document_collection.add(spiceds)
 
@@ -422,14 +433,13 @@ def run_pipeline(args: PipelineArgs) -> None:
 
                 log_step(setup, run_state, title=f'Generation of {document_collection.name} collection')
                 document_collection_inventory = InventoryPDS4Product(
-                    setup, run_state, document_collection
+                    setup, document_collection
                 )
+                run_state.register_product(document_collection_inventory)
 
                 # This branch only runs for PDS4, so there's no PDS3 label to pick.
-                document_collection_inventory.label = InventoryPDS4Label(
-                    document_collection_inventory, document_collection)
-                run_state.register_label_file(
-                    document_collection_inventory.label.write_label())
+                _write_label(
+                    run_state, document_collection_inventory, InventoryPDS4Label)
 
                 document_collection.add(document_collection_inventory)
 
@@ -463,18 +473,18 @@ def run_pipeline(args: PipelineArgs) -> None:
                         log_step(setup, run_state,
                                  title='Generate checksum file')
                         release_checksum = ChecksumProduct(
-                            setup, run_state, miscellaneous_collection,
+                            setup, miscellaneous_collection,
                             add_previous_checksum=False
                         )
                         release_checksum.generate(history=release)
+                        run_state.register_product(release_checksum)
 
                         # Labeling used to happen inside ChecksumProduct.generate()
                         # itself. This whole branch only runs for PDS4, so
                         # there's no PDS3 label to pick here.
                         logging.info('-- Labeling %s...', release_checksum.name)
-                        release_checksum.label = ChecksumPDS4Label(release_checksum)
-                        run_state.register_label_file(
-                            release_checksum.label.write_label())
+                        _write_label(
+                            run_state, release_checksum, ChecksumPDS4Label)
 
                         #
                         # Initialize a miscellaneous collection for this previous
@@ -500,16 +510,16 @@ def run_pipeline(args: PipelineArgs) -> None:
                         # (PDS4 branch), therefore, we do not log the step, as we do
                         # every other time we generate an inventory product.
                         release_miscellaneous_collection_inventory = InventoryPDS4Product(
-                            setup, run_state, release_miscellaneous_collection
+                            setup, release_miscellaneous_collection
                         )
+                        run_state.register_product(release_miscellaneous_collection_inventory)
 
                         # This runs once per past release, always PDS4-only,
                         # same as the site above.
-                        release_miscellaneous_collection_inventory.label = InventoryPDS4Label(
+                        _write_label(
+                            run_state,
                             release_miscellaneous_collection_inventory,
-                            release_miscellaneous_collection)
-                        run_state.register_label_file(
-                            release_miscellaneous_collection_inventory.label.write_label())
+                            InventoryPDS4Label)
 
                         release_miscellaneous_collection.add(
                             release_miscellaneous_collection_inventory
@@ -541,8 +551,7 @@ def run_pipeline(args: PipelineArgs) -> None:
             #      updated.
             #
             log_step(setup, run_state, title='Generate checksum file')
-            checksum = ChecksumProduct(
-                setup, run_state, miscellaneous_collection)
+            checksum = ChecksumProduct(setup, miscellaneous_collection)
 
             #
             # Before adding the checksum to the current collection
@@ -561,14 +570,15 @@ def run_pipeline(args: PipelineArgs) -> None:
             # therefore, we do not log the step, as we do every other time we
             # generate an inventory product.
             miscellaneous_collection_inventory = InventoryPDS4Product(
-                setup, run_state, miscellaneous_collection
+                setup, miscellaneous_collection
             )
+            run_state.register_product(miscellaneous_collection_inventory)
 
             # The current release's own miscellaneous inventory, PDS4-only.
-            miscellaneous_collection_inventory.label = InventoryPDS4Label(
-                miscellaneous_collection_inventory, miscellaneous_collection)
-            run_state.register_label_file(
-                miscellaneous_collection_inventory.label.write_label())
+            _write_label(
+                run_state,
+                miscellaneous_collection_inventory,
+                InventoryPDS4Label)
 
             miscellaneous_collection.add(miscellaneous_collection_inventory)
 
@@ -576,11 +586,11 @@ def run_pipeline(args: PipelineArgs) -> None:
             # * Generate the Bundle label and if necessary the readme file.
             #
             log_step(setup, run_state, title='Generation of bundle products')
-            bundle.readme = ReadmeProduct(setup, run_state, bundle)
+            bundle.readme = ReadmeProduct(setup, bundle)
+            run_state.register_product(bundle.readme)
 
             logging.info("-- Generating bundle label...")
-            bundle.readme.label = BundlePDS4Label(bundle.readme)
-            run_state.register_label_file(bundle.readme.label.write_label())
+            _write_label(run_state, bundle.readme, BundlePDS4Label)
 
             #
             # * Generate the Checksum product a posteriori in such a way
@@ -589,22 +599,21 @@ def run_pipeline(args: PipelineArgs) -> None:
             #   Miscellaneous Collection Inventory.
             #
             checksum.generate()
+            run_state.register_product(checksum)
 
             # Labeling used to happen inside ChecksumProduct.generate() itself.
             # This branch only runs for PDS4, so there's no PDS3 label to pick
             # here.
             logging.info('-- Labeling %s...', checksum.name)
-            checksum.label = ChecksumPDS4Label(checksum)
-            run_state.register_label_file(checksum.label.write_label())
-
-            miscellaneous_collection.add(checksum)
+            _write_label(run_state, checksum, ChecksumPDS4Label)
 
         else:  # if setup.pds_version == "3":
 
-            document_collection = DocumentCollection(setup, run_state, bundle)
+            document_collection = DocumentCollection(setup, bundle)
 
             log_step(setup, run_state, title='Generation of PDS3 products')
-            document_collection.get_pds3_documents()
+            for document in document_collection.get_pds3_documents():
+                run_state.register_product(document)
 
             bundle.add(spice_kernels_collection)
             bundle.add(document_collection)
@@ -612,17 +621,17 @@ def run_pipeline(args: PipelineArgs) -> None:
 
             log_step(setup, run_state, title='Generate checksum file')
             checksum = ChecksumProduct(
-                setup, run_state, miscellaneous_collection,
+                setup, miscellaneous_collection,
                 add_previous_checksum=False
             )
             checksum.generate()
+            run_state.register_product(checksum)
 
             # Labeling used to happen inside ChecksumProduct.generate() itself.
             # This branch only runs for PDS3, so there's no PDS4 label to pick
             # here.
             logging.info('-- Labeling %s...', checksum.name)
-            checksum.label = ChecksumPDS3Label(checksum)
-            run_state.register_label_file(checksum.label.write_label())
+            _write_label(run_state, checksum, ChecksumPDS3Label)
 
             miscellaneous_collection.add(checksum)
 

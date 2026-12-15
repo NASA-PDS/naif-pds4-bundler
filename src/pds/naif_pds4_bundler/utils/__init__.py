@@ -2,6 +2,8 @@
 
 The utils module implements general utility capabilities used elsewhere in NPB.
 """
+from .checksum_times import checksum_coverage
+from .config import get_mission_and_observer_and_target
 from .decorators import spice_exception_handler
 from .files import (
     add_carriage_return,
@@ -21,6 +23,7 @@ from .files import (
     format_multiple_values,
     get_context_products,
     get_latest_kernel,
+    is_binary_kernel,
     kernel_name,
     match_patterns,
     md5,
@@ -42,7 +45,8 @@ from .time import (
     ek_coverage,
     et_to_date,
     pck_coverage,
-    spk_coverage
+    spk_coverage,
+    utc_to_et
 )
 
 __all__ = [
@@ -52,6 +56,7 @@ __all__ = [
     'check_eol',
     'check_line_length',
     'check_list_duplicates',
+    'checksum_coverage',
     'checksum_from_label',
     'checksum_from_registry',
     'ck_coverage',
@@ -68,6 +73,8 @@ __all__ = [
     'format_multiple_values',
     'get_context_products',
     'get_latest_kernel',
+    'get_mission_and_observer_and_target',
+    'is_binary_kernel',
     'kernel_name',
     'match_patterns',
     'md5',
@@ -82,5 +89,6 @@ __all__ = [
     'string_in_file',
     'type_to_extension',
     'type_to_pds3_type',
+    'utc_to_et',
     'utf8len'
 ]

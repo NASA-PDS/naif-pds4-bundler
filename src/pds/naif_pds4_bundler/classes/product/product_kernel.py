@@ -13,6 +13,8 @@ from ...utils import dsk_coverage
 from ...utils import ek_coverage
 from ...utils import extension_to_type
 from ...utils import extract_comment
+from ...utils import get_mission_and_observer_and_target
+from ...utils import is_binary_kernel
 from ...utils import pck_coverage
 from ...utils import product_mapping
 from ...utils import safe_make_directory
@@ -24,45 +26,22 @@ class SpiceKernelProduct(Product):
     """Class that defines a SPICE Kernel file archive product.
 
     :param setup:      NPB run Setup object
-    :param run_state:  State of the current pipeline execution
     :param name:       SPICE Kernel filename
     :param collection: SPICE Kernel collection that will be a container of
                        the SPICE Kernel Product object
     """
 
-    def __init__(self, setup, run_state, name: str, collection) -> None:
+    def __init__(self, setup, name: str, collection) -> None:
         """Constructor."""
+        super().__init__(setup)
         self.collection = collection
-        self.setup = setup
         self.name = name
 
-        self.extension = name.split(".")[-1].strip()
-        self.type = extension_to_type(self)
+        self.type = extension_to_type(self.name)
 
         if setup.pds_version == "4":
-            #
-            # Determine if it is a binary or a text kernel.
-            #
-            if self.extension[0].lower() == "b":
-                self.file_format = "Binary"
-            else:
-                self.file_format = "Character"
-
             self.lid = self.product_lid()
             self.vid = self.product_vid()
-
-        else:
-            #
-            # Determine if it is a binary or a text kernel.
-            #
-            if self.extension[0].lower() == "b":
-                self.file_format = "BINARY"
-                self.record_type = "FIXED_LENGTH"
-                self.record_bytes = "1024"
-            else:
-                self.file_format = "ASCII"
-                self.record_type = "STREAM"
-                self.record_bytes = '"N/A"'
 
         # The kernel subdirectory depends on the PDS version (data or
         # spice_kernels).
@@ -99,7 +78,6 @@ class SpiceKernelProduct(Product):
                 #
                 if file:
                     origin_path = file[0]
-                    self.new_product = True
                     break
 
             #
@@ -117,7 +95,6 @@ class SpiceKernelProduct(Product):
 
                     if file:
                         origin_path = file[0]
-                        self.new_product = True
 
                         logging.info(
                             '-- Mapping %s with %s',
@@ -134,13 +111,10 @@ class SpiceKernelProduct(Product):
             shutil.copy2(origin_path, product_path + os.sep + self.name)
 
         else:
-            logging.warning('     %s already present in staging directory.', self.name)
-
-            #
             # Even though it is not a 'new' product, the file is present in
-            # the staging area because it was generated in a prior run.
-            #
-            self.new_product = True
+            # the staging area because it was generated in a prior run, so
+            # do not change the new_product value (keep it True).
+            logging.warning('     %s already present in staging directory.', self.name)
 
         #
         # We update the path after having copied the kernel.
@@ -150,13 +124,19 @@ class SpiceKernelProduct(Product):
         self.coverage()
         self.description = self.read_description()
 
-        Product.__init__(self, run_state)
+        self.derive_file_attributes()
 
         #
         # Extract the required information from the kernel list read from
         # configuration for the product.
         #
-        (missions, observers, targets) = self.collection.get_mission_and_observer_and_target(self.name)
+        (missions, observers, targets) = get_mission_and_observer_and_target(
+            self.setup.kernel_list_config,
+            self.name,
+            mission_name=self.setup.mission_name,
+            observer=self.setup.observer,
+            target=self.setup.target,
+        )
 
         self.missions = missions
         self.targets = targets
@@ -377,8 +357,9 @@ class SpiceKernelProduct(Product):
         """Embed the PDS3 label of this product into the kernel itself.
 
         The label file at ``self.label.name`` must already exist; this
-        method only reads it. Text kernels (``STREAM`` records) get it after
-        the architecture line, binary kernels get it in the DAF comment area.
+        method only reads it. Binary kernels (extension starting with
+        ``b``) get it in the DAF comment area, text kernels after the
+        architecture line.
 
         :raises NPBInternalError: if the label file does not exist.
         """
@@ -390,10 +371,10 @@ class SpiceKernelProduct(Product):
                 f'{self.label.name} does not exist.'
             )
 
-        if self.record_type == "STREAM":
-            self._insert_text_label()
-        else:
+        if is_binary_kernel(self.name):
             self._insert_binary_label()
+        else:
+            self._insert_text_label()
 
         logging.info("")
 

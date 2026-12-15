@@ -10,7 +10,6 @@ import pytest
 from pds.naif_pds4_bundler.classes.product.product import Product
 from pds.naif_pds4_bundler.classes.product.product_orbnum import OrbnumFileProduct
 from pds.naif_pds4_bundler.classes.exceptions import NPBError
-from pds.naif_pds4_bundler.classes.run_state import RunState
 
 MOD = 'pds.naif_pds4_bundler.classes.product.product_orbnum'
 
@@ -55,9 +54,19 @@ def mock_setup(tmp_path):
 
 @pytest.fixture
 def mock_collection():
-    collection = MagicMock()
-    collection.get_mission_and_observer_and_target.return_value = (["mission1"], ["obs1"], ["target1"])
-    return collection
+    return MagicMock()
+
+
+@pytest.fixture(autouse=True)
+def mock_mission_observer_target():
+    """Replace the configuration lookup of missions, observers and targets."""
+    # Every product built in this module runs the lookup, so it is replaced
+    # for all the tests and not one by one
+    with patch(
+        f"{MOD}.get_mission_and_observer_and_target",
+        return_value=(["mission1"], ["obs1"], ["target1"]),
+    ) as lookup:
+        yield lookup
 
 
 @pytest.fixture
@@ -98,24 +107,23 @@ class TestOrbnumFileProductInit:
     def test_init_no_matching_pattern(self, mock_setup, mock_collection, mock_kernels_collection):
         """Test initialization fails if filename does not match pattern."""
         mock_setup.orbnum[0]["pattern"] = r"nomatch\.txt"
-        run_state = RunState()
         with pytest.raises(NPBError, match="The orbnum file does not match any type "
                                            "described in the configuration."):
-            OrbnumFileProduct(mock_setup, run_state, "test_file.orb", mock_collection, mock_kernels_collection)
+            OrbnumFileProduct(mock_setup, "test_file.orb", mock_collection, mock_kernels_collection)
 
-    @patch.object(Product, "register")
+    @patch.object(Product, "derive_file_attributes")
     @patch(f"{MOD}.safe_make_directory")
     @patch(f"{MOD}.shutil.copy2")
     @patch(f"{MOD}.os.path.isfile", return_value=False)
     @patch(f"{MOD}.check_eol", return_value=True)
     def test_init_pds4_new_file(
         self,
-        mock_check_eol, _mock_isfile, _mock_copy2, _mock_safe_mkdir, _mock_register,
+        mock_check_eol, _mock_isfile, _mock_copy2, _mock_safe_mkdir, _mock_derive,
         pds4_init_mocks,
         mock_setup, mock_collection, mock_kernels_collection,
     ):
         """Test full PDS4 initialization with a new file."""
-        obj = OrbnumFileProduct(mock_setup, RunState(), "test_file.orb", mock_collection, mock_kernels_collection)
+        obj = OrbnumFileProduct(mock_setup, "test_file.orb", mock_collection, mock_kernels_collection)
 
         assert obj.extension == "orb"
         assert obj.new_product is True
@@ -131,14 +139,14 @@ class TestOrbnumFileProductInit:
         ("3", "extras"),
         ("4", "miscellaneous"),
     ])
-    @patch.object(Product, "register")
+    @patch.object(Product, "derive_file_attributes")
     @patch(f"{MOD}.safe_make_directory")
     @patch(f"{MOD}.shutil.copy2")
     @patch(f"{MOD}.os.path.isfile", return_value=False)
     @patch(f"{MOD}.check_eol", return_value=True)
     def test_init_collection_path(
             self, _mock_check_eol, _mock_isfile, _mock_copy2, _mock_safe_mkdir,
-            _mock_register, pds4_init_mocks, mock_setup, mock_collection,
+            _mock_derive, pds4_init_mocks, mock_setup, mock_collection,
             mock_kernels_collection, pds_version, directory):
         """Test that the orbnum file is staged under the folder of its PDS
         version."""
@@ -147,17 +155,17 @@ class TestOrbnumFileProductInit:
         mock_setup.pds_version = pds_version
 
         # Build the product; the file copy and the directory creation are mocked.
-        obj = OrbnumFileProduct(mock_setup, RunState(), "test_file.orb", mock_collection, mock_kernels_collection)
+        obj = OrbnumFileProduct(mock_setup, "test_file.orb", mock_collection, mock_kernels_collection)
 
         # The collection is the version folder inside the staging directory, and
         # the product path is its "orbnum" folder.
         assert obj.collection_path == str(Path(mock_setup.staging_directory, directory))
         assert obj.path == str(Path(mock_setup.staging_directory, directory, "orbnum", "test_file.orb"))
 
-    @patch.object(Product, "register")
+    @patch.object(Product, "derive_file_attributes")
     @patch(f"{MOD}.safe_make_directory")
     @patch(f"{MOD}.os.path.isfile", return_value=True)
-    def test_init_pds3(self, _mock_isfile, _mock_safe_mkdir, _mock_register, mock_setup, mock_collection, mock_kernels_collection):
+    def test_init_pds3(self, _mock_isfile, _mock_safe_mkdir, _mock_derive, mock_setup, mock_collection, mock_kernels_collection):
         """Test PDS3 initialization (skips PDS4 specific logic)."""
         setup = mock_setup
         setup.pds_version = "3"
@@ -166,28 +174,28 @@ class TestOrbnumFileProductInit:
         del setup.orbnum[0]["observer"]
         del setup.orbnum[0]["target"]
 
-        obj = OrbnumFileProduct(setup, RunState(), "test_file.orb", mock_collection, mock_kernels_collection)
+        obj = OrbnumFileProduct(setup, "test_file.orb", mock_collection, mock_kernels_collection)
 
         assert obj.new_product is False
         assert obj.path == str(Path(setup.staging_directory, 'extras/orbnum/test_file.orb'))
         assert not hasattr(obj, "lid")
 
-    @patch.object(Product, "register")
+    @patch.object(Product, "derive_file_attributes")
     @patch(f"{MOD}.safe_make_directory")
     @patch(f"{MOD}.os.path.isfile", return_value=True)
     @patch(f"{MOD}.check_eol", return_value=False)
     def test_init_pds4_existing_file_no_overrides(
         self,
-        _mock_check_eol, _mock_isfile, _mock_safe_mkdir, _mock_register,
+        _mock_check_eol, _mock_isfile, _mock_safe_mkdir, _mock_derive,
         pds4_init_mocks,
         mock_setup, mock_collection, mock_kernels_collection,
     ):
-        """When check_eol is False, add_crs_to_file is skipped; and missing mission/observer/target keys fall back to the collection values."""
+        """When check_eol is False, add_crs_to_file is skipped; and missing mission/observer/target keys fall back to the configuration lookup."""
         del mock_setup.orbnum[0]["mission_name"]
         del mock_setup.orbnum[0]["observer"]
         del mock_setup.orbnum[0]["target"]
 
-        obj = OrbnumFileProduct(mock_setup, RunState(), "test_file.orb", mock_collection, mock_kernels_collection)
+        obj = OrbnumFileProduct(mock_setup, "test_file.orb", mock_collection, mock_kernels_collection)
 
         assert obj.new_product is False
         pds4_init_mocks["add_crs_to_file"].assert_not_called()
@@ -195,14 +203,50 @@ class TestOrbnumFileProductInit:
         assert obj.observers == ["obs1"]
         assert obj.targets == ["target1"]
 
+    @patch.object(Product, "derive_file_attributes")
+    @patch(f"{MOD}.safe_make_directory")
+    @patch(f"{MOD}.shutil.copy2")
+    @patch(f"{MOD}.os.path.isfile", return_value=False)
+    @patch(f"{MOD}.check_eol", return_value=True)
+    def test_init_pds4_looks_up_missions_observers_targets_with_own_setup(
+        self,
+        _mock_check_eol, _mock_isfile, _mock_copy2, _mock_safe_mkdir,
+        _mock_derive, pds4_init_mocks,
+        mock_setup, mock_collection, mock_kernels_collection,
+        mock_mission_observer_target,
+    ):
+        """The lookup gets the kernel list configuration and the mission
+        defaults of the product's own setup, plus the ORBNUM file name.
+        """
+        # Give the setup values that are easy to recognise in the call
+        mock_setup.kernel_list_config = {"pattern": {"@pattern": "pattern"}}
+        mock_setup.mission_name = "Setup Mission"
+        mock_setup.observer = "Setup Observer"
+        mock_setup.target = "Setup Target"
+
+        # Build the product, the lookup is the one replaced by the fixture
+        OrbnumFileProduct(
+            mock_setup, "test_file.orb", mock_collection,
+            mock_kernels_collection)
+
+        # The lookup was called once, with the values from the product's setup
+        mock_mission_observer_target.assert_called_once_with(
+            {"pattern": {"@pattern": "pattern"}},
+            "test_file.orb",
+            mission_name="Setup Mission",
+            observer="Setup Observer",
+            target="Setup Target",
+        )
+
     def test_init_pds4_integration(self, mock_setup, mock_collection, mock_kernels_collection):
         """End-to-end PDS4 init on a realistic ORBNUM file.
 
         Unlike the other init tests, the ORBNUM-specific methods (read_header,
         set_event_detection_key, read_records, get_params, set_params,
         get_description, coverage, ...) all run for real against a file on disk.
-        Only genuinely external concerns are mocked: the label class, the
-        bundle-directory kernel scan, and Product.register (covered elsewhere).
+        Only genuinely external concerns are mocked: the bundle-directory
+        kernel scan, the lookup of missions, observers and targets, and
+        Product.derive_file_attributes (the last two are covered elsewhere).
         """
         #
         # Build a realistic ORBNUM file. Header and record share an identical
@@ -241,14 +285,14 @@ class TestOrbnumFileProductInit:
         }}}
         #
         # Drop the explicit overrides so mission/observer/target fall back to
-        # the values provided by the collection.
+        # the values returned by the lookup.
         #
         for key in ("mission_name", "observer", "target"):
             mock_setup.orbnum[0].pop(key, None)
 
         with patch(f"{MOD}.get_latest_kernel", return_value=[]), \
-                patch.object(Product, "register"):
-            obj = OrbnumFileProduct(mock_setup, RunState(), "test_file.orb", mock_collection, mock_kernels_collection)
+                patch.object(Product, "derive_file_attributes"):
+            obj = OrbnumFileProduct(mock_setup, "test_file.orb", mock_collection, mock_kernels_collection)
 
         # Identity, LID and VID computed for real.
         assert obj.extension == "orb"
@@ -284,7 +328,7 @@ class TestOrbnumFileProductInit:
         assert obj.start_time == "2020-01-01T00:00:00Z"
         assert obj.stop_time == "2020-01-02T00:00:00Z"
 
-        # mission/observer/target fell back to the collection values.
+        # mission/observer/target fell back to the looked-up values.
         assert obj.missions == ["mission1"]
         assert obj.observers == ["obs1"]
         assert obj.targets == ["target1"]

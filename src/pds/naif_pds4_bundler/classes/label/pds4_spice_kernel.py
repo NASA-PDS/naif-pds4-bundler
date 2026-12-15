@@ -1,8 +1,7 @@
 """Implementation of the PDS4 version of a label for SPICE kernel files.
 """
-from pathlib import Path
-
 from .pds4_label import PDS4Label
+from ...utils import is_binary_kernel
 
 
 class SpiceKernelPDS4Label(PDS4Label):
@@ -19,17 +18,16 @@ class SpiceKernelPDS4Label(PDS4Label):
         # PDSLabel.__init__ sets self.setup from product.setup.
         super().__init__(product)
 
-        # Template path now reads templates_directory via self.setup instead of
-        # a separate setup argument.
-        self._template = str(Path(self.setup.templates_directory)
-                             / "template_product_spice_kernel.xml")
+        self._template = self._resolve_template(
+            "template_product_spice_kernel.xml")
 
         #
         # Fields from Kernels
         #
         self._label_fields["FILE_NAME"] = product.name
         self._label_fields["PRODUCT_LID"] = self.product.lid
-        self._label_fields["FILE_FORMAT"] = product.file_format
+        self._label_fields["FILE_FORMAT"] = (
+            "Binary" if is_binary_kernel(product.name) else "Character")
         self._label_fields["START_TIME"] = product.start_time
         self._label_fields["STOP_TIME"] = product.stop_time
         self._label_fields["KERNEL_TYPE_ID"] = product.type.upper()

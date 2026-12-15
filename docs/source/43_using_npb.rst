@@ -775,6 +775,7 @@ Would be equivalent to the following resulting ``validate`` configuration file::
 
 We recommend running validate and pointing to the validate_config file NPB
 generates for you. The following ``validate`` example command for InSight::
+
    $ validate insight/insight_spice \
    -c working/insight_release_01.validate_config -R pds4.bundle \
    -r working/insight_release_01.validate
@@ -825,24 +826,27 @@ Kernel List Validation
 ^^^^^^^^^^^^^^^^^^^^^^
 
 .. automodule:: pds.naif_pds4_bundler.classes.list.KernelList.validate
+   :no-index:
 
 
 Complete Kernel List Validation
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 .. automodule:: pds.naif_pds4_bundler.classes.list.KernelList.validate_complete
+   :no-index:
 
 
 Product in Kernel List Checks
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 .. automodule:: pds.naif_pds4_bundler.classes.list.KernelList.check_products
+   :no-index:
 
 
 SPICE Kernel Integrity Check
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-.. automodule:: pds.naif_pds4_bundler.classes.product.SpiceKernelProduct.check_kernel_integrity
+.. automodule:: pds.naif_pds4_bundler.classes.list.KernelList._check_kernel_integrity
 
 
 Meta-kernel Validation
@@ -866,16 +870,16 @@ Inventory Product Validation
 Checksum Validation
 ^^^^^^^^^^^^^^^^^^^
 
-.. automodule:: pds.naif_pds4_bundler.classes.bundle.Bundle.validate_history
+.. automodule:: pds.naif_pds4_bundler.classes.bundle.Bundle._validate_history
 
 
 Product Comparison
 ^^^^^^^^^^^^^^^^^^
 
-.. automodule:: pds.naif_pds4_bundler.classes.label.PDSLabel.compare
+.. automodule:: pds.naif_pds4_bundler.classes.label.label.PDSLabel.compare
 .. automodule:: pds.naif_pds4_bundler.classes.product.MetaKernelProduct.compare
 .. automodule:: pds.naif_pds4_bundler.classes.product.InventoryPDS4Product.compare
-.. automodule:: pds.naif_pds4_bundler.classes.product.SpicedsProduct.compare
+.. automodule:: pds.naif_pds4_bundler.classes.product.SpicedsProduct._compare
 .. automodule:: pds.naif_pds4_bundler.classes.product.ChecksumProduct.compare
 
 

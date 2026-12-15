@@ -1,8 +1,6 @@
 """Implementation of the PDS4 version of a label for Collection Inventory
 files.
 """
-from pathlib import Path
-
 from .pds4_label import PDS4Label
 from ..exceptions import NPBInternalError
 
@@ -11,24 +9,20 @@ class InventoryPDS4Label(PDS4Label):
     """Class to generate a PDS4 Collection Inventory Label.
 
     :param product: Inventory Product of the Collection
-    :param collection: Collection the product belongs to
     """
 
     _mission_reference_type = "collection_to_investigation"
     _target_reference_type = "collection_to_target"
 
-    def __init__(self, product, collection) -> None:
+    def __init__(self, product) -> None:
         """Constructor."""
-        # PDSLabel.__init__ sets self.setup from product.setup. Note
-        # PDS4Label.__init__ still dereferences product.collection.bundle
-        # internally, so product.collection must remain populated even
-        # though this class now also takes collection explicitly.
+        # PDSLabel.__init__ sets self.setup from product.setup.
         super().__init__(product)
 
-        self.collection = collection
+        self.collection = product.collection
 
-        self._template = str(Path(self.setup.templates_directory)
-                             / f"template_collection_{self.collection.type}.xml")
+        self._template = self._resolve_template(
+            f"template_collection_{self.collection.type}.xml")
 
         self._label_fields["COLLECTION_LID"] = self.collection.lid
         self._label_fields["COLLECTION_VID"] = self.collection.vid
@@ -82,4 +76,14 @@ class InventoryPDS4Label(PDS4Label):
         # Count number of lines in the inventory file
         #
         with open(self.product.path, 'r', encoding='utf-8') as f:
-            self._label_fields["N_RECORDS"] = str(len(f.readlines()))
+            self._label_fields["N_RECORDS"] = str(sum(1 for _ in f))
+
+    def _derive_name(self) -> str:
+        """Derive the destination path of the label, without 'inventory_'.
+
+        The label describes the collection, so its name leaves out the
+        'inventory_' token of the inventory product.
+
+        :return: Destination path for the label file.
+        """
+        return super()._derive_name().replace("inventory_", "")

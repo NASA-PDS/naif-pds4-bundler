@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
-from typing import Optional
+from typing import Iterable, NamedTuple, Optional
 
 import spiceypy
 from spiceypy.utils.exceptions import SpiceUNSUPPORTEDBFF
@@ -23,6 +23,16 @@ from ..utils import extract_comment
 from ..utils import FILE_READ_ERRORS
 from ..utils import product_mapping
 from ..utils import spice_exception_handler
+
+
+class KernelListEntries(NamedTuple):
+    """Entries found in the lines of a kernel list."""
+
+    files: list[str]
+    options: list[str]
+    num_file: int
+    num_opti: int
+    num_desc: int
 
 
 class KernelList:
@@ -400,269 +410,280 @@ class KernelList:
     def validate(self):
         """Validation of the Kernel List.
 
-        The validation of the Kernel List performs the following checks:
+        The validation of the Kernel List performs the following checks, in
+        this order:
 
-         * check that the list has the same number of ``FILE``, ``MAKLABEL_OPTIONS``,
-           and ``DESCRIPTION`` entries.
-         * check list against plan
-         * check that list for duplicate files
-         * check that all files listed in the list are on the ``kernels_directory``
-         * check that the files are not in the ``bundle_directory``
-         * display all the ``MAKLABL_OPTIONS`` used
-         * check that all the ``MAKLBL_OPTIONS`` are in the template for PDS3
-         * check that the list has no duplicates
-         * check that the list has no bad characters
-         * if the ``-d DIFF --diff DIFF`` argument is used, compare the kernel
-           list with the kernel list of the previous release -if avaialble.
+         * check that the list has no bad characters. They are logged but do
+           not stop NPB.
+         * check that the list has the same number of ``FILE``,
+           ``MAKLABEL_OPTIONS``, and ``DESCRIPTION`` entries.
+         * check list against plan.
+         * check the list for duplicate files.
+         * check that all files listed in the list are on the
+           ``kernels_directory``. Missing files only raise a warning.
+         * check that the files are not in the ``bundle_directory``. Files
+           that are in the bundle directory only raise a warning.
+         * for PDS3, display all the ``MAKLABEL_OPTIONS`` used.
+         * for PDS3, check that all the ``MAKLABEL_OPTIONS`` are in the
+           template.
+         * check that no kernel is repeated across the release kernel lists
+           of the working directory.
+         * if the ``-d DIFF --diff DIFF`` argument is used on an increment,
+           compare the kernel list with the kernel list of the previous
+           release -if available.
         """
-        num_file = 0
-        num_opti = 0
-        num_desc = 0
-
-        ker_in_list = []
-        opt_in_list = []
-
         list_path = self.setup.working_directory + os.sep + self.list_name
 
-        #
-        # Check that the list has no bad characters.
-        # This does not raise an error message but does not stop NPB.
-        #
-        errors = self._check_badchar(list_path)
-        if errors:
-
-            for err in errors:
-                logging.error('   %s', err)
+        for err in self._check_badchar(list_path):
+            logging.error('   %s', err)
 
         with open(list_path, "r", encoding='utf-8') as lst:
+            entries = self._parse_entries(lst)
 
-            #
-            # Check that the list has the same number of FILE,
-            # MAKLABEL_OPTIONS, and DESCRIPTION entries
-            #
-            for line in lst:
-                # TODO: BUG, when performing the check using substring, there is
-                #       a possibility that a description may contain the word
-                #       FILE. If this is the case, it would be counted
-                #       incorrectly and, furthermore, the DESCRIPTION line would
-                #       not be counted at all.
-                if ("FILE" in line) and (line.split("=")[-1].strip()):
-                    num_file += 1
-                    #
-                    # We add kernels to compare plan and list and to look
-                    # for duplicates.
-                    #
-                    ker_in_list.append(line.split("/")[-1].strip())
+        self._check_entry_counts(entries)
+        self._check_kernels_in_plan(entries.files)
+        self._check_list_duplicates(entries.files)
+        self._check_kernels_present(entries.files)
+        self._check_kernels_not_in_bundle(entries.files)
+        self._check_pds3_options(entries.options)
 
-                elif "OPTIONS" in line:
-                    num_opti += 1
-                    #
-                    # We add options to display and compare to template
-                    #
-                    options = line.split("=")[-1].split()
-                    for option in options:
-                        if option != "None":
-                            opt_in_list.append(option)
+        kernel_lists = self._check_release_history()
+        self._compare_with_previous_list(kernel_lists)
 
-                elif ("DESCRIPTION" in line) and (line.split("=")[-1].strip()):
-                    num_desc += 1
+    def _check_entry_counts(self, entries: KernelListEntries) -> None:
+        """Check that the list has as many entries of each kind.
 
-            if (num_file != num_opti) or (num_opti != num_desc):
+        The ``FILE``, ``MAKLABEL_OPTIONS`` and ``DESCRIPTION`` counts must
+        match.
 
-                error = "List does not have the same number of entries"
+        :param entries: Entries parsed from the list
+        :raises Exception: if the counts differ
+        """
+        if (entries.num_file != entries.num_opti
+                or entries.num_opti != entries.num_desc):
 
-                logging.error('%s for:', error)
-                logging.error('   FILE             (%d)', num_file)
-                logging.error('   MAKLABEL_OPTIONS (%d)', num_opti)
-                logging.error('   DESCRIPTION      (%d)', num_desc)
-                logging.error('')
+            error = "List does not have the same number of entries"
 
-                logging.error(
-                    '-- Display %s kernel list configuration file to'
-                    ' double-check.', self.setup.mission_name)
+            logging.error('%s for:', error)
+            logging.error('   FILE             (%d)', entries.num_file)
+            logging.error('   MAKLABEL_OPTIONS (%d)', entries.num_opti)
+            logging.error('   DESCRIPTION      (%d)', entries.num_desc)
+            logging.error('')
 
-                for line in self.json_formatted_lst:
-                    logging.info(line)
-                logging.error("")
+            logging.error(
+                '-- Display %s kernel list configuration file to'
+                ' double-check.', self.setup.mission_name)
 
-                raise Exception(error)
+            for line in self.json_formatted_lst:
+                logging.info(line)
+            logging.error("")
 
-            #
-            # Check list against plan.
-            #
-            for ker in ker_in_list:
-                if ker not in self.kernel_list:
-                    raise NPBError(f"   {ker} not in list.")
+            raise Exception(error)
 
-            #
-            # Check list for duplicate entries.
-            #
-            if check_list_duplicates(ker_in_list):
-                raise NPBError("List contains duplicates.")
+    def _check_kernels_in_plan(self, kernels: list[str]) -> None:
+        """Check that every listed kernel is in the plan.
 
-            #
-            # Check that all files listed are available in OPS area;
-            # This does not raise an error but only a warning.
-            #
-            logging.info("-- Checking that kernels are present in: ")
+        :param kernels: Kernels of the list
+        :raises NPBError: if a kernel is not in the plan
+        """
+        for ker in kernels:
+            if ker not in self.kernel_list:
+                raise NPBError(f"   {ker} not in list.")
 
+    @staticmethod
+    def _check_list_duplicates(kernels: list[str]) -> None:
+        """Check that the list does not repeat a kernel.
+
+        :param kernels: Kernels of the list
+        :raises NPBError: if a kernel is repeated
+        """
+        if check_list_duplicates(kernels):
+            raise NPBError("List contains duplicates.")
+
+    def _check_kernels_present(self, kernels: list[str]) -> None:
+        """Warn about listed kernels missing from the kernels directories.
+
+        This does not raise an error but only a warning.
+
+        :param kernels: Kernels of the list
+        """
+        logging.info("-- Checking that kernels are present in: ")
+
+        for work_dir in self.setup.kernels_directory:
+            logging.info('   %s', work_dir)
+
+        # TODO: BUG, 'present' is initialised outside the loop and is never
+        #       reset by the kernel, if an existing kernel is found, all
+        #       kernels processed afterwards—even if they do not exist—will
+        #       be listed anyway and will not trigger any WARNING. In other
+        #       words, the behaviour depends on the order in which the
+        #       kernels are processed.
+        present = False
+        all_present = True
+        for ker in kernels:
             for work_dir in self.setup.kernels_directory:
-                logging.info('   %s', work_dir)
-
-            # TODO: BUG, 'present' is initialised outside the loop and is never
-            #       reset by the kernel, if an existing kernel is found, all
-            #       kernels processed afterwards—even if they do not exist—will
-            #       be listed anyway and will not trigger any WARNING. In other
-            #       words, the behaviour depends on the order in which the
-            #       kernels are processed.
-            present = False
-            all_present = True
-            for ker in ker_in_list:
-                for work_dir in self.setup.kernels_directory:
-                    #
-                    # We cannot assume that the file is under a certain
-                    # directory, it can be in any sub-directory.
-                    #
-                    file = [
-                        os.path.join(root, name)
-                        for root, dirs, files in os.walk(work_dir)
-                        for name in files
-                        if name == ker
-                    ]
-                    if file:
-                        present = True
-                if not present:
-                    if ".tm" in ker:
-                        logging.info('     %s not present as expected.', ker)
-
-                    else:
-                        logging.warning(
-                            '     %s not present. Kernel might be mapped.', ker)
-
-                        all_present = False
-            if all_present:
-                logging.info("     All kernels present.")
-            logging.info("")
-
-            #
-            # Check that no file is in the final area.
-            #
-            present = False
-
-            logging.info('-- Checking that kernels are present in %s: ',
-                         self.setup.bundle_directory)
-
-            for ker in ker_in_list:
-                if os.path.isfile(
-                    self.setup.bundle_directory
-                    + f"/{self.setup.mission_acronym}_spice/"
-                    f"spice_kernels/" + extension_to_type(ker) + os.sep + ker
-                ):
+                #
+                # We cannot assume that the file is under a certain
+                # directory, it can be in any sub-directory.
+                #
+                file = [
+                    os.path.join(root, name)
+                    for root, dirs, files in os.walk(work_dir)
+                    for name in files
+                    if name == ker
+                ]
+                if file:
                     present = True
-
-                    logging.warning('     %s present.', ker)
-
             if not present:
-                logging.info("     No kernels present in final area.")
-            logging.info("")
+                if ".tm" in ker:
+                    logging.info('     %s not present as expected.', ker)
 
-            #
-            # IF you generate a PDS23 data set, display all the MAKLABL_OPTIONS
-            # used
-            #
-            if self.setup.pds_version == "3":
-                opt_in_list = list(dict.fromkeys(opt_in_list))
-                opt_in_list.sort()
-                logging.info("-- Display all the MAKLABEL_OPTIONS:")
+                else:
+                    logging.warning(
+                        '     %s not present. Kernel might be mapped.', ker)
 
-                for option in opt_in_list:
-                    logging.info('     %s', option)
+                    all_present = False
+        if all_present:
+            logging.info("     All kernels present.")
+        logging.info("")
 
-                logging.info('')
+    def _check_kernels_not_in_bundle(self, kernels: list[str]) -> None:
+        """Warn about listed kernels that are already in the bundle area.
 
-            #
-            # The PDS Mission Template file is not required for PDS4
-            #
-            if self.setup.pds_version == "3":
-                logging.info(
-                    "-- Check that all template tags used in the list are present in template:"
-                )
+        :param kernels: Kernels of the list
+        """
+        present = False
 
-                maklabel_options = self.setup.pds3_mission_template[
-                    "maklabel_options"
-                ].keys()
+        logging.info('-- Checking that kernels are present in %s: ',
+                     self.setup.bundle_directory)
 
-                for option in opt_in_list:
+        for ker in kernels:
+            if os.path.isfile(
+                self.setup.bundle_directory
+                + f"/{self.setup.mission_acronym}_spice/"
+                f"spice_kernels/" + extension_to_type(ker) + os.sep + ker
+            ):
+                present = True
 
-                    if option in maklabel_options:
-                        logging.info('     %s is present.', option)
+                logging.warning('     %s present.', ker)
 
-                    else:
-                        if option != "N/A":
-                            raise NPBError(f"{option} not in configuration.")
+        if not present:
+            logging.info("     No kernels present in final area.")
+        logging.info("")
 
-                logging.info('')
+    def _check_pds3_options(self, options: list[str]) -> None:
+        """Display the MAKLABEL_OPTIONS used and check them in the template.
 
-            #
-            # Check complete list for duplicate entries
-            #
-            logging.info("-- Checking for duplicates in complete kernel list:")
+        The PDS Mission Template file is not required for PDS4, so nothing
+        is done for it.
 
-            kernel_lists = glob.glob(
-                self.setup.working_directory
-                + os.sep
-                + f"{self.setup.mission_acronym}_release*"
-                f".kernel_list"
-            )
-            kernel_lists.sort()
+        :param options: Option tokens of the list. The ``None`` tokens are
+                        not options and are ignored.
+        :raises NPBError: if an option is not in the template
+        """
+        if self.setup.pds_version != "3":
+            return
 
-            ker_in_list = []
-            for kernel_list in kernel_lists:
+        options = [opt for opt in options if opt != "None"]
+        options = list(dict.fromkeys(options))
+        options.sort()
+        logging.info("-- Display all the MAKLABEL_OPTIONS:")
 
-                with open(kernel_list, "r", encoding='utf-8') as lst:
+        for option in options:
+            logging.info('     %s', option)
 
-                    #
-                    # Check that the list has the same number of FILE,
-                    # MAKLABEL_OPTIONS, and DESCRIPTION entries
-                    #
-                    logging.info('     Adding %s in check.', kernel_list)
+        logging.info('')
 
-                    for line in lst:
-                        if ("FILE" in line) and (line.split("=")[-1].strip()):
-                            ker_in_list.append(line.split("/")[-1].strip())
+        logging.info(
+            "-- Check that all template tags used in the list are present"
+            " in template:"
+        )
 
-            if check_list_duplicates(ker_in_list):
-                raise NPBError("List contains duplicates.")
-            else:
-                logging.info("     List contains no duplicates.")
-            logging.info("")
+        maklabel_options = self.setup.pds3_mission_template[
+            "maklabel_options"
+        ].keys()
 
-        if self.setup.args.diff and self.setup.increment:
-            #
-            # Compare list with previous list
-            #
-            logging.info("-- Comparing current list with previous list:")
+        for option in options:
 
-            logging.info("")
-
-            # An empty glob means the current list itself is missing; a single
-            # entry means there is just no previous list to compare it with.
-            if not kernel_lists:
-                logging.error("-- Current list not available.")
+            if option in maklabel_options:
+                logging.info('     %s is present.', option)
 
             else:
-                fromfile = kernel_lists[-1]
+                if option != "N/A":
+                    raise NPBError(f"{option} not in configuration.")
 
-                try:
-                    tofile = kernel_lists[-2]
-                    work_dir = self.setup.working_directory
-                    compare_files(fromfile, tofile, work_dir,
-                                  self.setup.args.diff)
+        logging.info('')
 
-                # kernel_lists[-2] raises IndexError; compare_files() raises
-                # OSError/UnicodeDecodeError on a bad file.
-                except (IndexError, *FILE_READ_ERRORS):
-                    logging.error("-- Previous list not available.")
+    def _check_release_history(self) -> list[str]:
+        """Check that no kernel is repeated across the release kernel lists.
+
+        :return: Sorted paths of the release kernel lists in the working
+                 directory
+        :raises NPBError: if a kernel is repeated
+        """
+        logging.info("-- Checking for duplicates in complete kernel list:")
+
+        kernel_lists = glob.glob(
+            self.setup.working_directory
+            + os.sep
+            + f"{self.setup.mission_acronym}_release*"
+            f".kernel_list"
+        )
+        kernel_lists.sort()
+
+        ker_in_list = []
+        for kernel_list in kernel_lists:
+
+            with open(kernel_list, "r", encoding='utf-8') as lst:
+
+                logging.info('     Adding %s in check.', kernel_list)
+
+                ker_in_list.extend(self._parse_entries(lst).files)
+
+        if check_list_duplicates(ker_in_list):
+            raise NPBError("List contains duplicates.")
+        else:
+            logging.info("     List contains no duplicates.")
+        logging.info("")
+
+        return kernel_lists
+
+    def _compare_with_previous_list(self, kernel_lists: list[str]) -> None:
+        """Compare the current release list with the previous one.
+
+        This is only done with the ``-d DIFF --diff DIFF`` argument on an
+        increment.
+
+        :param kernel_lists: Sorted paths of the release kernel lists
+        """
+        if not (self.setup.args.diff and self.setup.increment):
+            return
+
+        #
+        # Compare list with previous list
+        #
+        logging.info("-- Comparing current list with previous list:")
+
+        logging.info("")
+
+        # An empty glob means the current list itself is missing; a single
+        # entry means there is just no previous list to compare it with.
+        if not kernel_lists:
+            logging.error("-- Current list not available.")
+
+        else:
+            fromfile = kernel_lists[-1]
+
+            try:
+                tofile = kernel_lists[-2]
+                work_dir = self.setup.working_directory
+                compare_files(fromfile, tofile, work_dir,
+                              self.setup.args.diff)
+
+            # kernel_lists[-2] raises IndexError; compare_files() raises
+            # OSError/UnicodeDecodeError on a bad file.
+            except (IndexError, *FILE_READ_ERRORS):
+                logging.error("-- Previous list not available.")
 
     def validate_complete(self):
         """Validation of the complete Kernel List.
@@ -674,132 +695,101 @@ class KernelList:
         In principle all the kernels that have ever been added to the archive
         should be present.
 
-        The validation of the complete Kernel List performs the following checks:
+        The validation of the complete Kernel List performs the following
+        checks, in this order:
 
-         * check that the list has the same number of ``FILE``, ``MAKLABEL_OPTIONS``,
-           and ``DESCRIPTION`` entries
-         * check all the ``MAKLABL_OPTIONS`` used
-         * check that the list has no duplicates
+         * check that the list has the same number of ``FILE``,
+           ``MAKLABEL_OPTIONS``, and ``DESCRIPTION`` entries.
+         * check the list for duplicate files.
+         * for PDS3, display all the ``MAKLABEL_OPTIONS`` used.
+         * for PDS3, check that all the ``MAKLABEL_OPTIONS`` are in the
+           mission template file.
         """
-        num_file = 0
-        num_opti = 0
-        num_desc = 0
+        list_path = self.setup.working_directory + os.sep + self.complete_list
 
-        ker_in_list = []
-        opt_in_list = []
-
-        with open(
-            self.setup.working_directory + os.sep + self.complete_list, "r", encoding='utf-8'
-        ) as lst:
-
-            #
-            # Check that the list has the same number of FILE,
-            # MAKLABEL_OPTIONS, and DESCRIPTION entries
-            #
+        with open(list_path, "r", encoding='utf-8') as lst:
             logging.info("-- Checking list number of entries coherence:")
+            entries = self._parse_entries(lst)
 
-            for line in lst:
+        self._check_entry_counts(entries)
+        logging.info('     PASS with total of %d entries.', entries.num_file)
+        logging.info('')
 
-                # TODO: BUG; entry type is detected with substring ('in')
-                #       tests instead of prefix checks. Any DESCRIPTION or
-                #       OPTIONS line whose text contains the word 'FILE'
-                #       (e.g. "DESCRIPTION = FILE naming kernel") is
-                #       miscounted as an extra FILE entry, causing the
-                #       coherence check to raise on a perfectly valid list.
-                #       The same flaw applies to 'OPTIONS' and 'DESCRIPTION'.
-                if ("FILE" in line) and (line.split("=")[-1].strip()):
-                    num_file += 1
-                    #
-                    # We add kernels to compare plan and list and to look
-                    # for duplicates.
-                    #
-                    ker_in_list.append(line.split("/")[-1].strip())
+        logging.info("-- Checking for duplicates in kernel list:")
+        self._check_list_duplicates(entries.files)
+        logging.info("     List contains no duplicates.")
+        logging.info("")
 
-                elif "OPTIONS" in line:
-                    num_opti += 1
-                    #
-                    # We add options to display and compare to template
-                    #
-                    options = line.split("=")[-1].split()
-                    for option in options:
-                        opt_in_list.append(option)
+        options = self._display_complete_list_options(entries.options)
+        self._check_options_in_template(options)
 
-                elif ("DESCRIPTION" in line) and (line.split("=")[-1].strip()):
-                    num_desc += 1
+    def _display_complete_list_options(self, options: list[str]) -> list[str]:
+        """Display the MAKLABEL_OPTIONS used in the complete list.
 
-            if (num_file != num_opti) or (num_opti != num_desc):
-                error = "List does not have the same number of entries"
+        Nothing is done for PDS4.
 
-                logging.error('%s for:', error)
-                logging.error('   FILE             (%d)', num_file)
-                logging.error('   MAKLABEL_OPTIONS (%d)', num_opti)
-                logging.error('   DESCRIPTION      (%d)', num_desc)
-                logging.error('')
+        :param options: Option tokens of the complete list, ``None`` included
+        :return: Sorted options without repetitions, empty for PDS4
+        """
+        if self.setup.pds_version != "3":
+            return []
 
-                logging.error('-- Display %s kernel list configuration file to'
-                              ' double-check.', self.setup.mission_name)
+        options = list(dict.fromkeys(options))
+        options.sort()
+        logging.info("-- Display all the MAKLABEL_OPTIONS:")
 
-                for line in self.json_formatted_lst:
-                    logging.info(line)
-                logging.error("")
+        for option in options:
+            logging.info('     %s', option)
 
-                raise Exception(error)
+        logging.info('')
 
-            logging.info('     PASS with total of %d entries.', num_file)
-            logging.info('')
+        return options
 
-            #
-            # Check list for duplicate entries
-            #
-            logging.info("-- Checking for duplicates in kernel list:")
-            if check_list_duplicates(ker_in_list):
-                raise NPBError("List contains duplicates.")
+    def _check_options_in_template(self, options: list[str]) -> None:
+        """Check that the options are in the mission template file.
+
+        The PDS Mission Template file is not required for PDS4, so nothing
+        is done for it.
+
+        :param options: Options to look for in the template
+        :raises NPBError: if an option is not in the template
+        """
+        if self.setup.pds_version != "3":
+            return
+
+        logging.info(
+            "-- Check that all template tags used in the "
+            "list are present in template:"
+        )
+        # TODO: BUG; the template path is built with a hardcoded forward
+        #       slash instead.
+        template = (
+            self.setup.root_dir + f"/config/{self.setup.mission_acronym}"
+            f"_mission_template.pds"
+        )
+        with open(template, "r", encoding='utf-8') as o:
+            template_lines = o.readlines()
+
+        # TODO: BUG; 'N/A' means there are no options (write_list writes it
+        #       for orbnum entries and _check_pds3_options skips it), but
+        #       it is looked up in the template like any other one, so a
+        #       PDS3 complete list with an orbnum file raises
+        #       "N/A not in template."
+        for option in options:
+            present = False
+            for line in template_lines:
+                # TODO: BUG; the option is searched as a substring, so a
+                #       longer tag of the template (--SPKX) satisfies a
+                #       shorter option (SPK).
+                if "--" + option in line:
+                    present = True
+            if present:
+                logging.info('     %s is present.', option)
+
             else:
-                logging.info("     List contains no duplicates.")
-            logging.info("")
+                raise NPBError(f"{option} not in template.")
 
-            #
-            # Display all the MAKLABL_OPTIONS used if archive is PDS3.
-            #
-            if self.setup.pds_version == "3":
-                opt_in_list = list(dict.fromkeys(opt_in_list))
-                opt_in_list.sort()
-                logging.info("-- Display all the MAKLABEL_OPTIONS:")
-
-                for option in opt_in_list:
-                    logging.info('     %s', option)
-
-                logging.info('')
-
-            #
-            # The PDS Mission Template file is not required for PDS4
-            #
-            if self.setup.pds_version == "3":
-                logging.info(
-                    "-- Check that all template tags used in the "
-                    "list are present in template:"
-                )
-                # TODO: BUG; the template path is built with a hardcoded forward
-                #       slash instead.
-                template = (
-                    self.setup.root_dir + f"/config/{self.setup.mission_acronym}"
-                    f"_mission_template.pds"
-                )
-                with open(template, "r", encoding='utf-8') as o:
-                    template_lines = o.readlines()
-
-                for option in opt_in_list:
-                    present = False
-                    for line in template_lines:
-                        if "--" + option in line:
-                            present = True
-                    if present:
-                        logging.info('     %s is present.', option)
-
-                    else:
-                        raise NPBError(f"{option} not in template.")
-
-                logging.info('')
+        logging.info('')
 
     def check_products(self):
         """Check the SPICE kernel and ORBNUM products from the kernel list.
@@ -1027,6 +1017,45 @@ class KernelList:
                 f.write(f"{line}\n")
 
     @staticmethod
+    def _parse_entries(lines: Iterable[str]) -> KernelListEntries:
+        """Classify the lines of a kernel list and collect their entries.
+
+        The FILE basenames and the option tokens are returned in the order
+        they appear. The option tokens are not filtered, so a ``None``
+        token is returned like any other.
+
+        :param lines: Lines of a kernel list
+        :return: FILE basenames, option tokens and the number of FILE,
+                 MAKLABEL_OPTIONS and DESCRIPTION entries
+        """
+        files = []
+        options = []
+        num_file = 0
+        num_opti = 0
+        num_desc = 0
+
+        for line in lines:
+            # TODO: BUG; entry type is detected with substring ('in')
+            #       tests instead of prefix checks. Any DESCRIPTION or
+            #       OPTIONS line whose text contains the word 'FILE'
+            #       (e.g. "DESCRIPTION = FILE naming kernel") is
+            #       miscounted as an extra FILE entry, causing the
+            #       coherence check to raise on a perfectly valid list.
+            #       The same flaw applies to 'OPTIONS' and 'DESCRIPTION'.
+            if ("FILE" in line) and (line.split("=")[-1].strip()):
+                num_file += 1
+                files.append(line.split("/")[-1].strip())
+
+            elif "OPTIONS" in line:
+                num_opti += 1
+                options.extend(line.split("=")[-1].split())
+
+            elif ("DESCRIPTION" in line) and (line.split("=")[-1].strip()):
+                num_desc += 1
+
+        return KernelListEntries(files, options, num_file, num_opti, num_desc)
+
+    @staticmethod
     def _check_consecutive(lst: list[int]) -> bool:
         """Check if a list has consecutive numbers.
 
@@ -1040,11 +1069,11 @@ class KernelList:
 
     @staticmethod
     def _check_kernel_integrity(path: str) -> str:
-        """Check if the SPICE Kernel has the adequate architecture.
+        """Check if the SPICE Kernel has the adequate architecture and type.
 
         All SPICE kernels must have a NAIF file ID word as the first "word" on
         the first line of the kernel. This "word" describes the architecture
-        of the kernel.
+        and the type of the kernel.
 
         A binary kernel could have the following architectures:
 
@@ -1052,19 +1081,26 @@ class KernelList:
           * ``DAS``: The file is based on the DAS architecture.
           * ``XFR``: The file is in a SPICE transfer file format.
 
-        For an archive only ``DAF`` is acceptable.
+        For an archive both ``DAF`` and ``DAS`` are acceptable: SPKs, CKs and
+        binary PCKs are DAF-based, whereas DSKs and binary EKs are DAS-based.
+        Transfer format files are rejected.
 
         Text kernels must have ``KPL`` (Kernel Pool File) architecture.
 
+        Whether a kernel is binary or text is determined from its extension
+        (binary kernel extensions start with ``b``). In addition to the
+        architecture, NPB checks that the kernel type in the file ID word
+        matches the type expected from the kernel extension (e.g. ``SPK`` for
+        ``.bsp``).
+
         **Note:** Text event kernels (``.ten``) are validated differently
         because they use a different format than other text kernels and are not
-        loaded via standard SPICE routines.
+        loaded via standard SPICE routines. NPB only checks that they are
+        UTF-8 encoded and that their first 2000 characters contain the
+        ``\\header`` and ``\\text`` markers.
 
-        NPB checks if binary kernels have a ``DAF`` architecture and text kernels
-        a ``KPL`` architecture.
-
-        :param path: SPICE Kernel or ORBNUM path
-        :return: Error message if error present
+        :param path: SPICE Kernel path
+        :return: Error message if error present, empty string otherwise
         """
         error = ""
         name = path.split(os.sep)[-1].strip()
@@ -1112,7 +1148,8 @@ class KernelList:
             #   DAS - The file is based on the DAS architecture.
             #   XFR - The file is in a SPICE transfer file format.
             #
-            # But for an archive only DAF is acceptable.
+            # For an archive both DAF and DAS (DSKs and binary EKs) are
+            # acceptable.
             #
             if arch not in ('DAF', 'DAS'):
                 error = f"Kernel {name} architecture {arch} is invalid."

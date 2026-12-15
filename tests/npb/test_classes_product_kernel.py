@@ -10,7 +10,7 @@ from spiceypy.utils.exceptions import SpiceyPyError
 
 from pds.naif_pds4_bundler.classes.product.product_kernel import SpiceKernelProduct
 from pds.naif_pds4_bundler.classes.exceptions import NPBError, NPBInternalError
-from pds.naif_pds4_bundler.classes.run_state import RunState
+from pds.naif_pds4_bundler.utils.files import extension_to_type
 
 
 # ---------------------------------------------------------------------------
@@ -48,19 +48,25 @@ def make_setup(
     return setup
 
 
-def make_collection(missions=None, observers=None, targets=None):
+def make_collection():
     """Return a minimal mock collection object."""
-    collection = MagicMock()
-    collection.get_mission_and_observer_and_target.return_value = (
-        missions or ["TEST_MISSION"],
-        observers or ["SPACECRAFT"],
-        targets or ["MARS"],
-    )
-    return collection
+    return MagicMock()
 
 
 # Patch targets used throughout
 _MODULE = "pds.naif_pds4_bundler.classes.product.product_kernel"
+
+
+@pytest.fixture(autouse=True)
+def mock_mission_observer_target():
+    """Replace the configuration lookup of missions, observers and targets."""
+    # Every product built in this module runs the lookup, so it is replaced
+    # for all the tests and not one by one
+    with patch(
+        f"{_MODULE}.get_mission_and_observer_and_target",
+        return_value=(["TEST_MISSION"], ["SPACECRAFT"], ["MARS"]),
+    ) as lookup:
+        yield lookup
 
 
 # ---------------------------------------------------------------------------
@@ -110,10 +116,15 @@ def write_kernel_list(env, setup, name, description="Test kernel desc",
 # Utility: build a fully-constructed SpiceKernelProduct via __init__
 # ---------------------------------------------------------------------------
 
-def build_product(env, name="test.bsp", pds_version="4", extra_setup_kwargs=None):
+def build_product(
+        env, fake_product_init, name="test.bsp", pds_version="4",
+        extra_setup_kwargs=None, type_side_effect=None):
     """
     Construct a real SpiceKernelProduct with all heavy collaborators mocked.
     Returns (product, setup, collection).
+
+    ``extension_to_type`` always returns "spk" unless ``type_side_effect`` is
+    given, e.g. the real function to get the actual kernel type.
     """
     extra_setup_kwargs = extra_setup_kwargs or {}
     setup = make_setup(
@@ -129,7 +140,8 @@ def build_product(env, name="test.bsp", pds_version="4", extra_setup_kwargs=None
     write_kernel_list(env, setup, name)
 
     with (
-        patch(f"{_MODULE}.extension_to_type", return_value="spk"),
+        patch(f"{_MODULE}.extension_to_type", return_value="spk",
+              side_effect=type_side_effect),
         patch(f"{_MODULE}.safe_make_directory"),
         patch(f"{_MODULE}.product_mapping", return_value=name),
         patch(f"{_MODULE}.shutil.copy2"),
@@ -137,9 +149,11 @@ def build_product(env, name="test.bsp", pds_version="4", extra_setup_kwargs=None
         patch(f"{_MODULE}.ck_coverage", return_value=["2000-01-01T00:00:00Z", "2020-01-01T00:00:00Z"]),
         patch(f"{_MODULE}.pck_coverage", return_value=["2000-01-01T00:00:00Z", "2020-01-01T00:00:00Z"]),
         patch(f"{_MODULE}.dsk_coverage", return_value=["2000-01-01T00:00:00Z", "2020-01-01T00:00:00Z"]),
-        patch(f"{_MODULE}.Product.__init__", return_value=None),
+        patch(f"{_MODULE}.Product.__init__", autospec=True,
+              side_effect=fake_product_init),
+        patch(f"{_MODULE}.Product.derive_file_attributes"),
     ):
-        product = SpiceKernelProduct(setup, RunState(), name, collection)
+        product = SpiceKernelProduct(setup, name, collection)
 
     return product, setup, collection
 
@@ -180,11 +194,13 @@ class TestSpiceKernelProductInit:
         expected = f"{setup.logical_identifier}:spice_kernels:spk_test.bsp".lower()
         assert product.lid == expected
 
-    def test_pds4_vid_is_one_dot_zero(self, tmp_env):
-        product, _, _ = build_product(tmp_env, name="test.bsp", pds_version="4")
+    def test_pds4_vid_is_one_dot_zero(self, tmp_env, fake_product_init):
+        product, _, _ = build_product(
+            tmp_env, fake_product_init, name="test.bsp", pds_version="4")
         assert product.vid == "1.0"
 
-    def test_pds4_collection_path_uses_spice_kernels_dir(self, tmp_env):
+    def test_pds4_collection_path_uses_spice_kernels_dir(
+            self, tmp_env, fake_product_init):
         setup = make_setup(pds_version="4", staging_directory=tmp_env["staging"],
                            kernels_directory=[tmp_env["kernel_dir"]],
                            working_directory=tmp_env["work"])
@@ -197,15 +213,28 @@ class TestSpiceKernelProductInit:
             patch(f"{_MODULE}.safe_make_directory"),
             patch(f"{_MODULE}.shutil.copy2"),
             patch(f"{_MODULE}.spk_coverage", return_value=["2000T", "2020T"]),
-            patch(f"{_MODULE}.Product.__init__", return_value=None),
+            patch(f"{_MODULE}.Product.__init__", autospec=True,
+                  side_effect=fake_product_init),
+            patch(f"{_MODULE}.Product.derive_file_attributes"),
         ):
             product = SpiceKernelProduct.__new__(SpiceKernelProduct)
-            product.__init__(setup, RunState(), "test.bsp", collection)
+            product.__init__(setup, "test.bsp", collection)
 
         assert product.collection_path == str(Path(f"{tmp_env['staging']}/spice_kernels/"))
 
+    def test_pds3_collection_path_uses_data_dir(
+            self, tmp_env: dict, fake_product_init) -> None:
+        """A PDS3 kernel is staged in the 'data' subdirectory."""
+        # Build a PDS3 kernel product through the real constructor.
+        product, _, _ = build_product(
+            tmp_env, fake_product_init, name="test.bsp", pds_version="3")
 
-    def test_kernel_already_in_staging_sets_new_product_true(self, tmp_env):
+        # The collection path ends in 'data' inside the staging directory.
+        expected = str(Path(f"{tmp_env['staging']}/data/"))
+        assert product.collection_path == expected
+
+    def test_kernel_already_in_staging_sets_new_product_true(
+            self, tmp_env, fake_product_init):
         """When kernel already exists in staging, new_product should still be True."""
         setup = make_setup(
             pds_version="4",
@@ -227,14 +256,16 @@ class TestSpiceKernelProductInit:
             patch(f"{_MODULE}.extension_to_type", return_value="spk"),
             patch(f"{_MODULE}.safe_make_directory"),
             patch(f"{_MODULE}.spk_coverage", return_value=["2000T", "2020T"]),
-            patch(f"{_MODULE}.Product.__init__", return_value=None),
+            patch(f"{_MODULE}.Product.__init__", autospec=True,
+                  side_effect=fake_product_init),
+            patch(f"{_MODULE}.Product.derive_file_attributes"),
         ):
-            product = SpiceKernelProduct(setup, RunState(),
-                                         "test.bsp", collection)
+            product = SpiceKernelProduct(setup, "test.bsp", collection)
 
         assert product.new_product is True
 
-    def test_kernel_found_via_mapping_on_second_loop(self, tmp_env):
+    def test_kernel_found_via_mapping_on_second_loop(
+            self, tmp_env, fake_product_init):
         """If direct name lookup fails, fallback to product_mapping."""
         setup = make_setup(
             pds_version="4",
@@ -253,10 +284,11 @@ class TestSpiceKernelProductInit:
             patch(f"{_MODULE}.product_mapping", return_value="mapped_test.bsp"),
             patch(f"{_MODULE}.shutil.copy2"),
             patch(f"{_MODULE}.spk_coverage", return_value=["2000T", "2020T"]),
-            patch(f"{_MODULE}.Product.__init__", return_value=None),
+            patch(f"{_MODULE}.Product.__init__", autospec=True,
+                  side_effect=fake_product_init),
+            patch(f"{_MODULE}.Product.derive_file_attributes"),
         ):
-            product = SpiceKernelProduct(setup, RunState(),
-                                         "test.bsp", collection)
+            product = SpiceKernelProduct(setup, "test.bsp", collection)
 
         assert product.new_product is True
 
@@ -275,30 +307,107 @@ class TestSpiceKernelProductInit:
             patch(f"{_MODULE}.safe_make_directory"),
             patch(f"{_MODULE}.product_mapping", return_value="nonexistent.bsp"),
         ):
-            run_state = RunState()
             with pytest.raises(
                 NPBError,
                 match=f"missing.bsp not present in {re.escape(tmp_env['kernel_dir'])}.",
             ):
-                SpiceKernelProduct(setup, run_state, "missing.bsp", collection)
+                SpiceKernelProduct(setup, "missing.bsp", collection)
 
-    def test_init_stores_missions_observers_targets(self, tmp_env):
-        product, _, _ = build_product(tmp_env, name="test.bsp")
+    def test_init_stores_missions_observers_targets(
+            self, tmp_env, fake_product_init):
+        product, _, _ = build_product(
+            tmp_env, fake_product_init, name="test.bsp")
         assert product.missions == ["TEST_MISSION"]
         assert product.observers == ["SPACECRAFT"]
         assert product.targets == ["MARS"]
 
-    def test_pds3_reads_maklabel_options(self, tmp_env):
+    def test_init_looks_up_missions_observers_targets_with_own_setup(
+            self, tmp_env, fake_product_init, mock_mission_observer_target):
+        """The lookup gets the kernel list configuration and the mission
+        defaults of the product's own setup, plus the kernel name.
+        """
+        # The same kernel name is used to build the product and in the call
+        # that is expected
+        name = "test.bsp"
+
+        # Build the product, the lookup is the one replaced by the fixture
+        _, setup, _ = build_product(tmp_env, fake_product_init, name=name)
+
+        # The lookup was called once, with the values from the product's setup
+        mock_mission_observer_target.assert_called_once_with(
+            setup.kernel_list_config,
+            name,
+            mission_name=setup.mission_name,
+            observer=setup.observer,
+            target=setup.target,
+        )
+
+    def test_pds3_reads_maklabel_options(self, tmp_env, fake_product_init):
         # Labeling itself moved to the pipeline, but PDS3 labeling reads
         # maklabel_options back off the product, so it still has to be set
         # here.
-        product, _, _ = build_product(tmp_env, name="test.bsp", pds_version="3")
+        product, _, _ = build_product(
+            tmp_env, fake_product_init, name="test.bsp", pds_version="3")
         assert product.maklabel_options == ['MAKLABEL_OPT']
 
-    def test_pds4_does_not_set_maklabel_options(self, tmp_env):
+    def test_pds4_does_not_set_maklabel_options(
+            self, tmp_env, fake_product_init):
         # PDS4 labeling doesn't use maklabel_options at all.
-        product, _, _ = build_product(tmp_env, name="test.bsp", pds_version="4")
+        product, _, _ = build_product(
+            tmp_env, fake_product_init, name="test.bsp", pds_version="4")
         assert not hasattr(product, "maklabel_options")
+
+    @pytest.mark.parametrize("pds_version", ["4", "3"])
+    @pytest.mark.parametrize("extension, kernel_type", [
+        ("ti", "ik"),
+        ("tf", "fk"),
+        ("tm", "mk"),
+        ("tsc", "sclk"),
+        ("tls", "lsk"),
+        ("tpc", "pck"),
+        ("ten", "ek"),
+        ("orb", "orb"),
+        ("nrb", "orb"),
+        ("bc", "ck"),
+        ("bsp", "spk"),
+        ("bpc", "pck"),
+        ("bes", "ek"),
+        ("bdb", "ek"),
+        ("bpe", "ek"),
+        ("bep", "ek"),
+        ("bds", "dsk"),
+    ])
+    def test_type_is_derived_for_each_kernel_extension(
+            self, tmp_env: dict, fake_product_init, pds_version: str,
+            extension: str, kernel_type: str) -> None:
+        """The kernel type comes from the extension, in PDS3 and PDS4."""
+        # Build the product with the real 'extension_to_type', not the mock
+        # that always answers 'spk'.
+        product, _, _ = build_product(
+            tmp_env, fake_product_init, name=f"test.{extension}",
+            pds_version=pds_version, type_side_effect=extension_to_type)
+
+        # The type is the one that belongs to the extension.
+        assert product.type == kernel_type
+
+    @pytest.mark.parametrize("pds_version", ["4", "3"])
+    @pytest.mark.parametrize("attribute", [
+        "file_format", "record_type", "record_bytes"])
+    def test_label_fields_are_not_kept_on_the_product(
+            self, tmp_env: dict, fake_product_init, pds_version: str,
+            attribute: str) -> None:
+        """The product does not carry what the kernel labels derive.
+
+        The interchange format, record type and record bytes are worked out
+        by the labels, so none of them is set on the product in PDS3 or PDS4.
+        """
+        # Build a binary kernel product, the one that used to set them all.
+        product, _, _ = build_product(
+            tmp_env, fake_product_init, name="test.bsp",
+            pds_version=pds_version)
+
+        # None of the three names exists on it.
+        assert not hasattr(product, attribute)
 
 
 # ===========================================================================
@@ -415,11 +524,10 @@ class TestSpiceKernelProductCoverage:
     """Tests for SpiceKernelProduct.coverage."""
 
     @staticmethod
-    def _make_product_stub(setup, kernel_type, extension, path):
+    def _make_product_stub(setup, kernel_type, path):
         product = SpiceKernelProduct.__new__(SpiceKernelProduct)
         product.setup = setup
         product.type = kernel_type
-        product.extension = extension
         product.path = path
         return product
 
@@ -433,7 +541,7 @@ class TestSpiceKernelProductCoverage:
             f.write("<start_date_time>2001-01-01T00:00:00Z</start_date_time>\n")
             f.write("<stop_date_time>2010-01-01T00:00:00Z</stop_date_time>\n")
 
-        product = self._make_product_stub(setup, "spk", "bsp", path=kernel_path)
+        product = self._make_product_stub(setup, "spk", path=kernel_path)
         product.coverage()
 
         assert product.start_time == "2001-01-01T00:00:00Z"
@@ -442,7 +550,7 @@ class TestSpiceKernelProductCoverage:
     def test_spk_coverage_pds4(self, tmp_path):
         setup = make_setup(pds_version="4")
         kernel_path = str(tmp_path / "fake.bsp")
-        product = self._make_product_stub(setup, "spk", "bsp", path=kernel_path)
+        product = self._make_product_stub(setup, "spk", path=kernel_path)
 
         with patch(f"{_MODULE}.spk_coverage", return_value=["2000T", "2020T"]) as mock_spk:
             product.coverage()
@@ -459,7 +567,7 @@ class TestSpiceKernelProductCoverage:
     def test_spk_coverage_pds3_no_main_name(self, tmp_path):
         setup = make_setup(pds_version="3")
         kernel_path = str(tmp_path / "fake.bsp")
-        product = self._make_product_stub(setup, "spk", "bsp", path=kernel_path)
+        product = self._make_product_stub(setup, "spk", path=kernel_path)
 
         with patch(f"{_MODULE}.spk_coverage", return_value=["2000T", "2020T"]) as mock_spk:
             product.coverage()
@@ -474,7 +582,7 @@ class TestSpiceKernelProductCoverage:
     def test_ck_coverage(self, tmp_path):
         setup = make_setup(pds_version="4")
         kernel_path = str(tmp_path / "fake.bc")
-        product = self._make_product_stub(setup, "ck", "bc", path=kernel_path)
+        product = self._make_product_stub(setup, "ck", path=kernel_path)
 
         with patch(f"{_MODULE}.ck_coverage", return_value=["2001T", "2021T"]) as mock_ck:
             product.coverage()
@@ -485,7 +593,7 @@ class TestSpiceKernelProductCoverage:
     def test_pck_coverage_for_bpc_extension(self, tmp_path):
         setup = make_setup(pds_version="4")
         kernel_path = str(tmp_path / "fake.bpc")
-        product = self._make_product_stub(setup, "pck", "bpc", path=kernel_path)
+        product = self._make_product_stub(setup, "pck", path=kernel_path)
 
         with patch(f"{_MODULE}.pck_coverage", return_value=["2002T", "2022T"]) as mock_pck:
             product.coverage()
@@ -496,7 +604,7 @@ class TestSpiceKernelProductCoverage:
     def test_dsk_coverage(self, tmp_path):
         setup = make_setup(pds_version="4")
         kernel_path = str(tmp_path / "fake.bds")
-        product = self._make_product_stub(setup, "dsk", "bds", path=kernel_path)
+        product = self._make_product_stub(setup, "dsk", path=kernel_path)
 
         with patch(f"{_MODULE}.dsk_coverage", return_value=["2003T", "2023T"]) as mock_dsk:
             product.coverage()
@@ -507,7 +615,7 @@ class TestSpiceKernelProductCoverage:
     def test_other_kernel_pds4_uses_mission_times(self, tmp_path):
         setup = make_setup(pds_version="4", mission_start="2005T", mission_finish="2025T")
         kernel_path = str(tmp_path / "fake.tls")
-        product = self._make_product_stub(setup, "lsk", "tls", path=kernel_path)
+        product = self._make_product_stub(setup, "lsk", path=kernel_path)
         product.coverage()
         assert product.start_time == "2005T"
         assert product.stop_time == "2025T"
@@ -515,10 +623,22 @@ class TestSpiceKernelProductCoverage:
     def test_other_kernel_pds3_uses_na_times(self, tmp_path):
         setup = make_setup(pds_version="3")
         kernel_path = str(tmp_path / "fake.tls")
-        product = self._make_product_stub(setup, "lsk", "tls", path=kernel_path)
+        product = self._make_product_stub(setup, "lsk", path=kernel_path)
         product.coverage()
         assert product.start_time == '"N/A"'
         assert product.stop_time == '"N/A"'
+
+    def test_no_existing_label_triggers_computation(self, tmp_path):
+        """When no XML label exists, coverage function is called (not skipped)."""
+        setup = make_setup(pds_version="4")
+        kernel_path = str(tmp_path / "no_label.bsp")
+        # Ensure XML label does not exist
+        product = self._make_product_stub(setup, "spk", path=kernel_path)
+
+        with patch(f"{_MODULE}.spk_coverage", return_value=["1999T", "2019T"]) as mock_spk:
+            product.coverage()
+
+        mock_spk.assert_called_once()
 
     # TODO: This test shows that in the event of a label without coverage information,
     #       the `coverage` method will compute it from the kernel. But, is this a valid
@@ -533,7 +653,7 @@ class TestSpiceKernelProductCoverage:
             f.write("No_coverage_information_provided\n")
 
         # Ensure XML label does not exist
-        product = self._make_product_stub(setup, "spk", "bsp", path=kernel_path)
+        product = self._make_product_stub(setup, "spk", path=kernel_path)
 
         with patch(f"{_MODULE}.spk_coverage", return_value=["1999T", "2019T"]) as mock_spk:
             product.coverage()
@@ -859,7 +979,6 @@ def bare_product():
     product = SpiceKernelProduct.__new__(SpiceKernelProduct)
     product.name = "fake_kernel.bsp"
     product.path = "/fake/fake_kernel.bsp"
-    product.record_type = "FIXED_LENGTH"
     product.label = MagicMock()
     product.label.name = "/fake/label.lbl"
     return product
@@ -879,23 +998,48 @@ def _open_factory(kernel_data=KERNEL_CONTENT, label_data=LABEL_CONTENT, written=
 class TestSpiceKernelProductInsertLabel:
     """Tests for SpiceKernelProduct.insert_label (the dispatcher)."""
 
-    @pytest.mark.parametrize("record_type, called, not_called", [
-        ("STREAM", "_insert_text_label", "_insert_binary_label"),
-        ("FIXED_LENGTH", "_insert_binary_label", "_insert_text_label"),
+    @pytest.mark.parametrize("name, expected_calls", [
+        ("fake_kernel.bc", (0, 1)),
+        ("fake_kernel.bsp", (0, 1)),
+        ("fake_kernel.BSP", (0, 1)),
+        ("fake_kernel.bpc", (0, 1)),
+        ("fake_kernel.bes", (0, 1)),
+        ("fake_kernel.bdb", (0, 1)),
+        ("fake_kernel.bpe", (0, 1)),
+        ("fake_kernel.bep", (0, 1)),
+        ("fake_kernel.bds", (0, 1)),
+        ("fake_kernel.ti", (1, 0)),
+        ("fake_kernel.tf", (1, 0)),
+        ("fake_kernel.tsc", (1, 0)),
+        ("fake_kernel.tls", (1, 0)),
+        ("fake_kernel.tpc", (1, 0)),
+        ("fake_kernel.ten", (1, 0)),
+        ("fake_kernel.orb", (1, 0)),
+        ("fake_kernel.nrb", (1, 0)),
     ])
-    def test_dispatches_on_record_type(self, bare_product, tmp_path, record_type, called, not_called):
-        """STREAM kernels get a text insert, everything else a binary one."""
-        bare_product.record_type = record_type
+    def test_dispatches_on_extension(
+            self, bare_product: SpiceKernelProduct, tmp_path: Path,
+            name: str, expected_calls: tuple) -> None:
+        """The extension picks the insertion: 'b' is binary, the rest text.
+
+        A DAS kernel ('.bds') goes to the binary insertion and a text EK
+        ('.ten') to the text one. The expected calls are the number of text
+        and binary insertions, in that order.
+        """
+        # The product only has a name and a label file, nothing that says
+        # what kind of kernel it is besides the extension.
+        bare_product.name = name
         bare_product.label.name = str(tmp_path / "label.lbl")
         (tmp_path / "label.lbl").write_text(LABEL_CONTENT)
 
-        with patch.object(SpiceKernelProduct, "_insert_text_label") as mock_text, \
-             patch.object(SpiceKernelProduct, "_insert_binary_label") as mock_bin:
+        # Replace both insertions with mocks so only the choice is observed.
+        with patch.object(SpiceKernelProduct, "_insert_text_label") as text, \
+             patch.object(SpiceKernelProduct, "_insert_binary_label") as binary:
             bare_product.insert_label()
 
-        mocks = {"_insert_text_label": mock_text, "_insert_binary_label": mock_bin}
-        mocks[called].assert_called_once_with()
-        mocks[not_called].assert_not_called()
+        # Exactly one of the two insertions ran, and it was the expected one.
+        actual_calls = (text.call_count, binary.call_count)
+        assert actual_calls == expected_calls
 
     def test_logs_trailing_blank_line(self, bare_product, tmp_path, caplog):
         """The blank log line that used to close the label's __init__ now
@@ -909,23 +1053,25 @@ class TestSpiceKernelProductInsertLabel:
 
         assert caplog.messages == [""]
 
-    @pytest.mark.parametrize("record_type", ["STREAM", "FIXED_LENGTH"])
+    @pytest.mark.parametrize(
+        "kernel_name", ["fake_kernel.ten", "fake_kernel.bsp"])
     @pytest.mark.parametrize("label_name", ["missing.lbl", "a_directory"])
     def test_raises_when_label_is_not_a_file(
-            self, bare_product, spiceypy_mock, tmp_path, record_type, label_name):
+            self, bare_product, spiceypy_mock, tmp_path, kernel_name,
+            label_name):
         """No label file at label.name is a pipeline-ordering bug: fail
         clearly, before the kernel is opened, for both kernel flavours."""
         (tmp_path / "a_directory").mkdir()
-        kernel = tmp_path / "fake_kernel.bsp"
+        kernel = tmp_path / kernel_name
         kernel.write_text(KERNEL_CONTENT)
+        bare_product.name = kernel_name
         bare_product.path = str(kernel)
-        bare_product.record_type = record_type
         bare_product.label.name = str(tmp_path / label_name)
 
         with pytest.raises(NPBInternalError, match=re.escape(label_name)) as excinfo:
             bare_product.insert_label()
 
-        assert "fake_kernel.bsp" in str(excinfo.value)
+        assert kernel_name in str(excinfo.value)
         assert "does not exist" in str(excinfo.value)
         assert kernel.read_text() == KERNEL_CONTENT
         spiceypy_mock.dafopw.assert_not_called()
