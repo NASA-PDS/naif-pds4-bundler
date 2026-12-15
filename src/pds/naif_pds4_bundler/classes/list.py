@@ -21,6 +21,7 @@ from ..utils import compare_files
 from ..utils import extension_to_type
 from ..utils import extract_comment
 from ..utils import FILE_READ_ERRORS
+from ..utils import is_binary_kernel
 from ..utils import product_mapping
 from ..utils import spice_exception_handler
 
@@ -1087,11 +1088,10 @@ class KernelList:
 
         Text kernels must have ``KPL`` (Kernel Pool File) architecture.
 
-        Whether a kernel is binary or text is determined from its extension
-        (binary kernel extensions start with ``b``). In addition to the
-        architecture, NPB checks that the kernel type in the file ID word
-        matches the type expected from the kernel extension (e.g. ``SPK`` for
-        ``.bsp``).
+        Whether a kernel is binary or text is decided by
+        ``is_binary_kernel()``. In addition to the architecture, NPB checks
+        that the kernel type in the file ID word matches the type expected
+        from the kernel extension (e.g. ``SPK`` for ``.bsp``).
 
         **Note:** Text event kernels (``.ten``) are validated differently
         because they use a different format than other text kernels and are not
@@ -1129,8 +1129,7 @@ class KernelList:
         #
         # Determine if it is a binary or a text kernel.
         #
-
-        file_format = "Binary" if extension[0] == "b" else "Character"
+        binary = is_binary_kernel(name)
 
         #
         # All files that are to have labels generated must have a NAIF
@@ -1139,7 +1138,7 @@ class KernelList:
         #
         (arch, f_type) = spiceypy.getfat(path)
 
-        if file_format == "Binary":
+        if binary:
 
             #
             # A binary file could have the following architectures:
@@ -1156,7 +1155,7 @@ class KernelList:
             # else:
             #     pass
 
-        else:  # file_format == "Character":
+        else:
 
             #
             # Text kernels must have KPL architecture:
