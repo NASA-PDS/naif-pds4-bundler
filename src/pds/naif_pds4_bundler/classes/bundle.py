@@ -17,6 +17,7 @@ from ..utils import (
     check_list_duplicates,
     etree_to_dict,
     get_context_products,
+    is_binary_kernel,
     safe_make_directory,
     spice_exception_handler,
 )
@@ -244,7 +245,7 @@ class Bundle:
                 # Comparison for Binary files is disabled (following the
                 # experience of comparing OREX OLA CKs.)
                 #
-                if src.split(".")[-1][0] != "b":
+                if not is_binary_kernel(src):
 
                     if not filecmp.cmp(src, dst, shallow=False):
                         logging.warning('-- File already exists but content is'
