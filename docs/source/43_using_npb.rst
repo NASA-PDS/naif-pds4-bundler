@@ -640,40 +640,39 @@ section :ref:`43_using_npb:Checks performed by NPB`.
 A Mars 2020 execution log extract is provided hereunder::
 
      INFO    :
-     INFO    : naif-pds4-bundle-0.13.1 for Mars 2020 Perseverance Rover Mission
+     INFO    : naif-pds4-bundler-1.7.2 for Mars 2020 Perseverance Rover Mission
      INFO    : ================================================================
      INFO    :
-     INFO    : -- Executed on pepper.rn.jpl.net at 2021-11-19 07:20:24
-     INFO    : -- Platform: Linux-3.10.0-1160.45.1.el7.x86_64-x86_64-with-glibc2.17
-     INFO    : -- Python version: 3.8.7 (Build: May 12 2021 16:53:18)
+     INFO    : -- Executed on pepper.rn.jpl.net at 2026-11-24 12:32:32
+     INFO    : -- Platform: Linux-4.18.0-553.186.1.el8_10.x86_64-x86_64-with-glibc2.28
+     INFO    : -- Python version: 3.12.15 (Build: Oct  5 2026 11:18:52)
      INFO    :
      INFO    : -- The following arguments have been provided:
-     INFO    :      config:  working/mars2020_release_02.xml
-     INFO    :      plan:    working/mars2020_release_02.plan
-     INFO    :      log:     True
-     INFO    :      verbose: True
+     INFO    :      config:   working/mars2020_release_17.xml
+     INFO    :      plan:     working/mars2020_release_17.plan
+     INFO    :      log:      True
+     INFO    :      verbose:  True
+     INFO    :      diff:     files
      INFO    :
-     INFO    :
-     WARNING : -- Label templates will use the ones from information model 1.5.0.0.
-     INFO    : -- Label templates directory: /home/mcosta/virtenvs/npb_3.8/naif-pds4-bundler/src/pds/naif_pds4_bundler/templates/1.5.0.0/
-     WARNING : -- There is no meta-kernel configuration to check.
+     INFO    : -- Binary SPICE kernels expected to have LTL-IEEE (little endian) binary format.
+     INFO    : -- Label templates will use the ones from information model 1.5.0.0.
+     INFO    : -- Label templates directory: /usr1/pds4/mars2020/pds/working
      INFO    :
      INFO    :
      INFO    : Step 1 - Setup the archive generation
      INFO    : -------------------------------------
      INFO    :
      INFO    : -- Checking existence of previous release.
-     INFO    :      Generating release 002.
+     INFO    : -- Generating release 017.
      INFO    :
      INFO    :
      INFO    : Step 2 - Kernel List generation
      INFO    : -------------------------------
      (...)
      INFO    :
-     INFO    : Execution finished at 2021-11-19 07:20:24
+     INFO    : Execution finished at 2026-11-24 12:33:48
      INFO    :
      INFO    : End of log.
-
 
 The execution log is only generated if specified via the argument ``-l --log``,
 if so, the name will follow this naming convention: ``<sc>_release_??.log``.
