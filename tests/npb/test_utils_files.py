@@ -1333,6 +1333,7 @@ def test_type_to_extension(inputs, outputs):
     """Test type_to_extension function using pytest."""
     assert files.type_to_extension(inputs) == outputs
 
+
 # ----------------------------------------------------------------------------
 # files.extension_to_type test
 # ----------------------------------------------------------------------------
@@ -1348,12 +1349,67 @@ def test_type_to_extension(inputs, outputs):
     ("m01_mmdmt_ext10.ten", "ek"),
     ("m2020_chronos_v01.tm", "mk"),
 ])
-def test_type_to_extension_object(kern, expected):
-    """Test type_to_extension function using pytest where the input is an object."""
+def test_extension_to_type_object(kern, expected):
+    """A kernel object gives the SPICE type of its extension attribute."""
     mock_kernel = MagicMock()
     mock_kernel.extension = kern.split('.')[-1]
 
     assert files.extension_to_type(mock_kernel) == expected
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("fake_kernel.ti", "ik"),
+    ("fake_kernel.tf", "fk"),
+    ("fake_kernel.tm", "mk"),
+    ("fake_kernel.tsc", "sclk"),
+    ("fake_kernel.tls", "lsk"),
+    ("fake_kernel.tpc", "pck"),
+    ("fake_kernel.ten", "ek"),
+    ("fake_kernel.bc", "ck"),
+    ("fake_kernel.bsp", "spk"),
+    ("fake_kernel.bpc", "pck"),
+    ("fake_kernel.bes", "ek"),
+    ("fake_kernel.bdb", "ek"),
+    ("fake_kernel.bpe", "ek"),
+    ("fake_kernel.bep", "ek"),
+    ("fake_kernel.bds", "dsk"),
+    ("fake_kernel.orb", "orb"),
+    ("fake_kernel.nrb", "orb"),
+    ("FAKE_KERNEL.BSP", "spk"),
+    ("fake.v2.bsp", "spk"),
+    # A name with no dot is read as an extension on its own.
+    ("bsp", "spk"),
+])
+def test_extension_to_type_string(name, expected) -> None:
+    """A kernel file name gives the lower-case SPICE type of its extension.
+
+    The extension is the last dot-separated piece of the name, in any case.
+    """
+    # The kernel is given as a plain file name, not as a kernel object.
+    result = files.extension_to_type(name)
+
+    # Only the piece after the last dot decides the type.
+    assert result == expected
+
+
+@pytest.mark.parametrize("name, extension", [
+    ("fake_kernel.txt", "TXT"),
+    ("fake_kernel.Bak", "BAK"),
+    ("README", "README"),
+])
+def test_extension_to_type_unsupported(name, extension) -> None:
+    """A file name with a non-SPICE extension raises a ValueError.
+
+    The message names the extension, in upper case, and the kernel.
+    """
+    # The full message expected for this name, with the extension in upper case.
+    message = (
+        f"Unsupported kernel extension '{extension}' for kernel {name}: "
+        "not present in the SPICE kernel type map.")
+
+    # The call must fail with exactly that message.
+    with pytest.raises(ValueError, match=re.escape(message)):
+        files.extension_to_type(name)
 
 # ----------------------------------------------------------------------------
 # files.is_binary_kernel test
