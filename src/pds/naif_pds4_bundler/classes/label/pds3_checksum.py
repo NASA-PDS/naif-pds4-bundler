@@ -18,7 +18,6 @@ class ChecksumPDS3Label(PDS3Label):
             "template_product_checksum_table.lbl")
 
         self._label_fields["VOLUME_ID"] = self.setup.volume_id.upper()
-        self._label_fields["PRODUCT_CREATION_TIME"] = product.creation_time
         self._label_fields["RECORD_BYTES"] = str(self.product.record_bytes)
         self._label_fields["FILE_RECORDS"] = str(self.product.file_records)
         self._label_fields["BYTES"] = str(self.product.bytes)
