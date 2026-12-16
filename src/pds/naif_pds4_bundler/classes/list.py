@@ -1127,18 +1127,13 @@ class KernelList:
         type_file = extension_to_type(name).upper()
 
         #
-        # Determine if it is a binary or a text kernel.
-        #
-        binary = is_binary_kernel(name)
-
-        #
         # All files that are to have labels generated must have a NAIF
         # file ID word as the first "word" on the first line of the
         # file. Check if it is the case.
         #
         (arch, f_type) = spiceypy.getfat(path)
 
-        if binary:
+        if is_binary_kernel(name):
 
             #
             # A binary file could have the following architectures:
