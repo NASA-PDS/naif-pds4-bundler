@@ -42,6 +42,12 @@ def _make_setup(tmp_path: Path, *, pds_version: str = "3") -> MagicMock:
     # args namespace expected by write_label
     setup.args.silent = True
     setup.args.verbose = False
+
+    # MagicMock invents any attribute it is asked for, so the optional
+    # settings that are not configured have to be removed.
+    del setup.secondary_missions
+    del setup.secondary_observers
+    del setup.secondary_targets
     return setup
 
 
@@ -171,23 +177,6 @@ class TestChecksumPDS3Label:
         instance = ChecksumPDS3Label(product)
 
         assert instance._label_fields["FILE_RECORDS"] == "0"
-
-    def test_creation_time_override_from_setup(self, tmp_path):
-        """When setup.creation_date_time exists, PRODUCT_CREATION_TIME must
-        reflect it (behavior inherited from PDSLabel.__init__)."""
-        setup = _make_setup(tmp_path)
-        setup.creation_date_time = "2099-12-31T23:59:59"
-        staging = tmp_path / "staging"
-        staging.mkdir(parents=True, exist_ok=True)
-        product = _make_product(staging)
-
-        product.setup = setup
-        instance = ChecksumPDS3Label(product)
-
-        # PDSLabel.__init__ sets PRODUCT_CREATION_TIME from setup when the
-        # attribute exists; ChecksumPDS3Label then *overwrites* it with the
-        # product value. Assert the child-class assignment wins.
-        assert instance._label_fields["PRODUCT_CREATION_TIME"] == product.creation_time
 
 
 # ===========================================================================

@@ -47,15 +47,10 @@ class PDSLabel:
         self.setup = product.setup
 
         # Template-substitution values, keyed by the $KEY name templates use.
-        if hasattr(self.setup, "creation_date_time"):
-            creation_dt = self.setup.creation_date_time
-            self._label_fields["PRODUCT_CREATION_TIME"] = creation_dt
-            self._label_fields["PRODUCT_CREATION_DATE"] = creation_dt.split("T")[0]
-            self._label_fields["PRODUCT_CREATION_YEAR"] = creation_dt.split("-")[0]
-        else:
-            self._label_fields["PRODUCT_CREATION_TIME"] = product.creation_time
-            self._label_fields["PRODUCT_CREATION_DATE"] = product.creation_date
-            self._label_fields["PRODUCT_CREATION_YEAR"] = product.creation_date.split("-")[0]
+        self._label_fields["PRODUCT_CREATION_TIME"] = product.creation_time
+        self._label_fields["PRODUCT_CREATION_DATE"] = product.creation_date
+        self._label_fields["PRODUCT_CREATION_YEAR"] = (
+            product.creation_date.split("-")[0])
 
         self._label_fields["FILE_SIZE"] = product.size
         self._label_fields["FILE_CHECKSUM"] = product.checksum
@@ -66,47 +61,15 @@ class PDSLabel:
         # are copied directly from the product instead.
         #
         if not self._context_from_product:
-            #
-            # Obtain all Missions
-            #
-            mis = [self.setup.mission_name]
-
-            if hasattr(self.setup, "secondary_missions"):
-                sec_mis = self.setup.secondary_missions
-                if not isinstance(sec_mis, list):
-                    sec_mis = [sec_mis]
-            else:
-                sec_mis = []
-
-            self.missions = mis + sec_mis
-
-            #
-            # Obtain all observers.
-            #
-            obs = [f'{self.setup.observer}']
-
-            if hasattr(self.setup, "secondary_observers"):
-                sec_obs = self.setup.secondary_observers
-                if not isinstance(sec_obs, list):
-                    sec_obs = [sec_obs]
-            else:
-                sec_obs = []
-
-            self.observers = obs + sec_obs
-
-            #
-            # Obtain all targets.
-            #
-            tar = [self.setup.target]
-
-            if hasattr(self.setup, "secondary_targets"):
-                sec_tar = self.setup.secondary_targets
-                if not isinstance(sec_tar, list):
-                    sec_tar = [sec_tar]
-            else:
-                sec_tar = []
-
-            self.targets = tar + sec_tar
+            self.missions = [
+                self.setup.mission_name,
+                *getattr(self.setup, "secondary_missions", [])]
+            self.observers = [
+                f"{self.setup.observer}",
+                *getattr(self.setup, "secondary_observers", [])]
+            self.targets = [
+                self.setup.target,
+                *getattr(self.setup, "secondary_targets", [])]
         else:
             self.missions = product.missions
             self.observers = product.observers

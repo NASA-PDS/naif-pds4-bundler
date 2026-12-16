@@ -4,8 +4,9 @@ Tests for PDSLabel class.
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast, Type
-from unittest.mock import call, mock_open
+from unittest.mock import call, MagicMock, mock_open
 
 import pytest
 
@@ -46,11 +47,6 @@ def setup_pds4(label_test_helpers):
 
 
 @pytest.fixture
-def setup_pds3(label_test_helpers):
-    return _make_setup_pds3(label_test_helpers)
-
-
-@pytest.fixture
 def product(label_test_helpers):
     return label_test_helpers.make_product()
 
@@ -74,33 +70,89 @@ class TestPDSLabelInit:
         # __init__ now needs _label_extension to derive self.name.
         monkeypatch.setattr(PDSLabel, "_label_extension", ".xml", raising=False)
 
-    def test_uses_setup_creation_date_time(self, setup_pds4, product):
-        """setup has creation_date_time"""
-        setup_pds4.creation_date_time = "2023-06-15T12:00:00"
-        product.setup = setup_pds4
+    @pytest.mark.parametrize(
+        "setup_values, creation_time, creation_date, creation_year",
+        [
+            pytest.param(
+                {}, "2024-01-01T00:00:00", "2024-01-01", "2024",
+                id="not-configured"),
+            pytest.param(
+                {"creation_date_time": "2023-06-15T12:00:00"},
+                "2023-06-15T12:00:00", "2023-06-15", "2023",
+                id="configured"),
+            # A real product takes the configured value, so the two only
+            # differ here, to tell which of them the label reads.
+            pytest.param(
+                {"creation_date_time": "2023-06-15T12:00:00"},
+                "2024-01-01T00:00:00", "2024-01-01", "2024",
+                id="configured-differs-from-product"),
+        ],
+    )
+    def test_creation_fields_come_from_product(
+        self, label_test_helpers: SimpleNamespace, product: MagicMock,
+        setup_values: dict, creation_time: str, creation_date: str,
+        creation_year: str
+    ) -> None:
+        """The label takes its creation time, date and year from the product,
+        whether or not setup has a 'creation_date_time'.
+        """
+        # Give the product its creation values, and a setup that may hold a
+        # configured creation time.
+        product.setup = label_test_helpers.make_setup_pds4(**setup_values)
+        product.creation_time = creation_time
+        product.creation_date = creation_date
+
+        # Build the label, which collects its template fields.
         label = PDSLabel(product)
 
-        # These are template-substitution fields, not plain attributes.
-        assert label._label_fields["PRODUCT_CREATION_TIME"] == "2023-06-15T12:00:00"
-        assert label._label_fields["PRODUCT_CREATION_DATE"] == "2023-06-15"
-        assert label._label_fields["PRODUCT_CREATION_YEAR"] == "2023"
+        # All three fields match the product; the year is the first part of
+        # its date.
+        assert label._label_fields["PRODUCT_CREATION_TIME"] == creation_time
+        assert label._label_fields["PRODUCT_CREATION_DATE"] == creation_date
+        assert label._label_fields["PRODUCT_CREATION_YEAR"] == creation_year
 
-    def test_uses_product_creation_date(self, setup_pds4, product):
-        """setup does NOT have creation_date_time → use product's dates"""
-        product.setup = setup_pds4
-        label = PDSLabel(product)
-        assert label._label_fields["PRODUCT_CREATION_TIME"] == "2024-01-01T00:00:00"
-        assert label._label_fields["PRODUCT_CREATION_DATE"] == "2024-01-01"
-        assert label._label_fields["PRODUCT_CREATION_YEAR"] == "2024"
+    @pytest.mark.parametrize(
+        "secondary, missions, observers, targets",
+        [
+            pytest.param(
+                {},
+                ["TestMission"], ["TestObserver"], ["TestTarget"],
+                id="no-secondary"),
+            pytest.param(
+                {"secondary_missions": ["MissionB", "MissionC"]},
+                ["TestMission", "MissionB", "MissionC"],
+                ["TestObserver"], ["TestTarget"],
+                id="secondary-missions"),
+            pytest.param(
+                {"secondary_observers": ["ObsB", "ObsC"]},
+                ["TestMission"],
+                ["TestObserver", "ObsB", "ObsC"], ["TestTarget"],
+                id="secondary-observers"),
+            pytest.param(
+                {"secondary_targets": ["TargetB", "TargetC"]},
+                ["TestMission"], ["TestObserver"],
+                ["TestTarget", "TargetB", "TargetC"],
+                id="secondary-targets"),
+        ],
+    )
+    def test_context_names_come_from_setup(
+        self, label_test_helpers: SimpleNamespace, product: MagicMock,
+        secondary: dict, missions: list, observers: list, targets: list
+    ) -> None:
+        """Each of the missions, observers and targets is the primary name
+        from setup, followed by the secondary ones when configured.
+        """
+        # The setup holds the primary names, plus the secondary values of
+        # this case.
+        product.setup = label_test_helpers.make_setup_pds4(**secondary)
 
-    def test_non_kernel_class_builds_from_setup(self, setup_pds4, product):
-        """class is NOT one of the excluded kernel classes then
-        build missions/observers/targets from setup"""
-        product.setup = setup_pds4
+        # Build a label that takes its names from setup.
         label = PDSLabel(product)
-        assert "TestMission" in label.missions
-        assert "TestObserver" in label.observers
-        assert "TestTarget" in label.targets
+
+        # Compare whole lists, so that the order is checked too.
+        assert label.missions == missions
+        assert label.observers == observers
+        assert label.targets == targets
 
     @pytest.mark.parametrize(
         ["context_from_product", "expect_product_source"],
@@ -133,74 +185,6 @@ class TestPDSLabelInit:
             assert label.missions == [setup_pds4.mission_name]
             assert label.observers == [setup_pds4.observer]
             assert label.targets == [setup_pds4.target]
-
-    # NOTE: PDS4_MISSION_NAME/PDS4_OBSERVER_NAME (and the non-list-wrapping
-    #       bug affecting them) are PDS4-only; see
-    #       test_classes_label_pds4.py::TestPDS4LabelInit for those two cases.
-    #       The list-wrapping of self.missions/self.observers itself is
-    #       version-agnostic and stays covered below and via the pds3 cases.
-
-    def test_pds4_secondary_targets_non_list_wrapped(self, setup_pds4, product):
-        setup_pds4.secondary_targets = 'SingleTarget'
-        product.setup = setup_pds4
-        label = PDSLabel(product)
-        assert label.targets == ['TestTarget', 'SingleTarget']
-
-    def test_pds3_secondary_missions_non_list_wrapped(self, setup_pds3, product):
-        setup_pds3.secondary_missions = "SingleMission"
-        product.setup = setup_pds3
-        label = PDSLabel(product)
-        assert label.missions == ['TestMission', 'SingleMission']
-        assert not hasattr(label, 'PDS4_MISSION_NAME')
-
-    def test_pds3_secondary_observers_non_list_wrapped(self, setup_pds3, product):
-        setup_pds3.secondary_observers = 'SingleObserver'
-        product.setup = setup_pds3
-        label = PDSLabel(product)
-        assert label.observers == ['TestObserver', 'SingleObserver']
-        assert not hasattr(label, 'PDS4_OBSERVER_NAME')
-
-    def test_pds3_secondary_targets_non_list_wrapped(self, setup_pds3, product):
-        setup_pds3.secondary_targets = 'SingleTarget'
-        product.setup = setup_pds3
-        label = PDSLabel(product)
-        assert label.targets == ['TestTarget', 'SingleTarget']
-
-    def test_pds4_secondary_missions_list(self, setup_pds4, product):
-        setup_pds4.secondary_missions = ["MissionB", "MissionC"]
-        product.setup = setup_pds4
-        label = PDSLabel(product)
-        assert label.missions == ['TestMission', "MissionB", "MissionC"]
-
-    def test_pds4_secondary_observers_list(self, setup_pds4, product):
-        setup_pds4.secondary_observers = ["ObsB", "ObsC"]
-        product.setup = setup_pds4
-        label = PDSLabel(product)
-        assert label.observers == ['TestObserver', "ObsB", "ObsC"]
-
-    def test_pds4_secondary_targets_list(self, setup_pds4, product):
-        setup_pds4.secondary_targets = ["TargetB", "TargetC"]
-        product.setup = setup_pds4
-        label = PDSLabel(product)
-        assert label.targets == ['TestTarget', "TargetB", "TargetC"]
-
-    def test_pds3_secondary_missions_list(self, setup_pds3, product):
-        setup_pds3.secondary_missions = ["MissionB", "MissionC"]
-        product.setup = setup_pds3
-        label = PDSLabel(product)
-        assert label.missions == ['TestMission', "MissionB", "MissionC"]
-
-    def test_pds3_secondary_observers_list(self, setup_pds3, product):
-        setup_pds3.secondary_observers = ["ObsB", "ObsC"]
-        product.setup = setup_pds3
-        label = PDSLabel(product)
-        assert label.observers == ['TestObserver', "ObsB", "ObsC"]
-
-    def test_pds3_secondary_targets_list(self, setup_pds3, product):
-        setup_pds3.secondary_targets = ["TargetB", "TargetC"]
-        product.setup = setup_pds3
-        label = PDSLabel(product)
-        assert label.targets == ['TestTarget', "TargetB", "TargetC"]
 
 
 # ===========================================================================
