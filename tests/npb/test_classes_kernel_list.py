@@ -2022,8 +2022,12 @@ class TestKernelListWriteCompleteList:
         # Create a KernelList instance with a temporal and empty working_directory
         kernel_list, _, output_path = self.make_kernel_list(tmp_path)
 
-        with pytest.raises(NPBError, match='No release kernel lists available.'):
+        with pytest.raises(
+                NPBError,
+                match='No release kernel lists available.') as excinfo:
             kernel_list.write_complete_list()
+
+        assert isinstance(excinfo.value.__cause__, ValueError)
 
         # Check that the file exists and is empty.
         assert output_path.exists()
@@ -2164,8 +2168,12 @@ class TestKernelListWriteCompleteList:
         bad_release = working_directory / 'maven_release_abc.kernel_list'
         bad_release.write_text('RELEASE BAD\n', encoding='utf-8')
 
-        with pytest.raises(NPBError, match="Non-numeric release token 'abc'"):
+        with pytest.raises(
+                NPBError,
+                match="Non-numeric release token 'abc'") as excinfo:
             kernel_list.write_complete_list()
+
+        assert isinstance(excinfo.value.__cause__, ValueError)
 
 
 class TestKernelListValidateComplete:
@@ -3641,8 +3649,10 @@ class TestKernelListCheckPermissions:
             "Update permissions."
         )
 
-        with pytest.raises(NPBError, match=re.escape(expected)):
+        with pytest.raises(NPBError, match=re.escape(expected)) as excinfo:
             KernelList._check_permissions(str(fake_file))
+
+        assert isinstance(excinfo.value.__cause__, PermissionError)
 
 
 class TestKernelListFillTemplate:

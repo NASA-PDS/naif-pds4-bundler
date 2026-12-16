@@ -388,11 +388,11 @@ class KernelList:
                 token = kernel_list.replace("_", ".").split(".")[-3]
                 try:
                     release_list.append(int(token))
-                except ValueError:
+                except ValueError as error:
                     raise NPBError(
                         f"Non-numeric release token '{token}' in kernel list filename "
                         f"'{os.path.basename(kernel_list)}'."
-                    )
+                    ) from error
                 with open(kernel_list, "r", encoding='utf-8') as lst:
                     for line in lst:
                         c.write(line)
@@ -400,8 +400,8 @@ class KernelList:
         try:
             if not self._check_consecutive(release_list):
                 logging.warning('-- Incomplete Kernel lists available: %s', release_list)
-        except ValueError:
-            raise NPBError('-- No release kernel lists available.')
+        except ValueError as error:
+            raise NPBError('-- No release kernel lists available.') from error
 
         self.complete_list = complete_list
 
@@ -1273,8 +1273,8 @@ class KernelList:
             with Path(path).open('rb') as f:
                 f.read(0)
 
-        except PermissionError:
+        except PermissionError as error:
             raise NPBError(
                 f"File {path} is not readable by the account that runs NPB. "
                 f"Update permissions."
-            )
+            ) from error
