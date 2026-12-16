@@ -3506,6 +3506,11 @@ class TestKernelListCheckConsecutive:
         assert KernelList._check_consecutive(list(lst)) is cc_bool
 
 
+# A real binary CK, used as the content of a kernel that must be accepted.
+BINARY_CK_BYTES = (
+    KERNELS / "ck" / "insight_ida_enc_200829_201220_v1.bc").read_bytes()
+
+
 class TestKernelListCheckKernelIntegrity:
     """Tests for the ``_check_kernel_integrity`` method."""
 
@@ -3612,6 +3617,39 @@ class TestKernelListCheckKernelIntegrity:
             f.write(b"\xff\xfe")
         error = KernelList._check_kernel_integrity(str(ten_file))
         assert "encoding error" in error  # UnicodeDecodeError path
+
+    @pytest.mark.parametrize(
+        "name, content, has_error",
+        [
+            pytest.param("kernel.BC", BINARY_CK_BYTES, False,
+                         id="binary"),
+            pytest.param("kernel.TF", b"KPL/FK\n", False,
+                         id="text"),
+            pytest.param("kernel.BC", b"KPL/CK\n", True,
+                         id="binary-ext-text-content"),
+            pytest.param("kernel.TF", b"DAF/FK\n", True,
+                         id="text-ext-binary-content"),
+        ],
+    )
+    def test_check_kernel_integrity_upper_case_extension(
+            self, tmp_path, name, content, has_error):
+        """Test the integrity check of kernels with upper-case extensions.
+
+        A kernel named 'kernel.BC' is treated as binary and must be a DAF or
+        DAS file, and one named 'kernel.TF' is treated as text and must be a
+        KPL file. A kernel whose content has the other architecture is
+        reported as an error.
+        """
+
+        # Write the kernel under an upper-case name, with the given content.
+        kernel_path = tmp_path / name
+        kernel_path.write_bytes(content)
+
+        error = KernelList._check_kernel_integrity(str(kernel_path))
+
+        # An error is reported only when the content does not match what the
+        # extension requires (e.g. text content in a '.BC' file).
+        assert bool(error) is has_error
 
 
 class TestKernelListCheckPermissions:
