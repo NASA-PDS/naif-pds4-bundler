@@ -966,45 +966,13 @@ class TestSetupCheckConfiguration:
         assert setup.staging_directory == str(
             tmp_path / 'out' / mission_dir / mission_dir)
 
-    def test_creates_missing_staging_directory_when_faucet_uses_it(self, tmp_path,
-                                                                   monkeypatch) -> None:
-        # Move the test to the temporal directory.
-        monkeypatch.chdir(tmp_path)
-
-        # Build a setup with relative paths.
-        setup = self.make_check_setup(tmp_path, relative_paths=True)
-
-        # Force the staging directory not to exist.
-        setup.staging_directory = 'missing_staging'
-
-        setup.check_configuration()
-
-        # Check that the staging base directory has been created.
-        assert (tmp_path / 'missing_staging').is_dir()
-
-    def test_creates_missing_absolute_staging_directory_at_its_configured_path(
-            self, tmp_path, monkeypatch) -> None:
-        """A missing absolute staging directory whose parent exists should be
-        created where it's configured, not under the current directory.
-        """
-        # Run from an empty directory so anything created under cwd shows up.
-        cwd_dir = tmp_path / 'cwd'
-        cwd_dir.mkdir()
-        monkeypatch.chdir(cwd_dir)
-
-        # Absolute paths everywhere, with a staging directory that doesn't
-        # exist yet but whose parent (tmp_path) does.
-        setup = self.make_check_setup(tmp_path)
-        setup.staging_directory = str(tmp_path / 'new_staging')
-
-        setup.check_configuration()
-
-        assert (tmp_path / 'new_staging').is_dir()
-        assert list(cwd_dir.iterdir()) == []
-
     @pytest.mark.parametrize('faucet', ['plan', 'list', 'checks'])
     def test_keeps_running_when_staging_and_bundle_are_unused_by_faucet(
             self, tmp_path, monkeypatch, caplog, faucet) -> None:
+        """With the 'plan', 'list' or 'checks' faucet, missing staging and
+        bundle directories only log warnings, the configuration check goes on
+        to the end, and the staging directory is not created.
+        """
 
         # Move the test to the temporal directory.
         monkeypatch.chdir(tmp_path)
@@ -1023,20 +991,13 @@ class TestSetupCheckConfiguration:
             'overview': 'Generated readme',
         }
 
-        # Cause os.mkdir to fail and raise an OSError. The aim is to avoid using
-        # BaseException.
-        monkeypatch.setattr(
-            'pds.naif_pds4_bundler.classes.setup.os.mkdir',
-            Mock(side_effect=OSError('permission denied')),
-        )
-
         # Capture and check the logging level and logging messages.
         with caplog.at_level(logging.INFO):
             setup.check_configuration()
 
         expected = [(logging.INFO, '-- Binary SPICE kernels expected to have LTL-IEEE (little endian) binary format.'),
-                    (logging.WARNING, '-- Creating staging directory: missing_staging/maven_spice.'),
-                    (logging.WARNING, f'-- Staging directory cannot be created but is not used with {faucet} faucet.'),
+                    (logging.WARNING, '-- Staging directory does not exist but is not'
+                                      f' used with {faucet} faucet.'),
                     (logging.WARNING, f'-- Bundle directory does not exist but is not used with {faucet} faucet.'),
                     (logging.INFO, '-- Label templates will use the ones from information model 10.11.12.13.'),
                     (logging.INFO, f'-- Label templates directory: {setup.working_directory}'),
@@ -1045,57 +1006,32 @@ class TestSetupCheckConfiguration:
         results = [(r[1], r[2]) for r in caplog.record_tuples]
 
         assert results == expected
+        assert not (tmp_path / 'missing_staging').exists()
 
+    @pytest.mark.parametrize('staging', ['missing_staging', '{root}/missing_staging'],
+                             ids=['relative', 'absolute'])
     @pytest.mark.parametrize('faucet', ['clear', 'staging', 'bundle', 'labels', None, ''])
-    def test_raises_when_missing_staging_directory_cannot_be_created_for_used_faucet(
-            self, tmp_path, monkeypatch, faucet) -> None:
+    def test_raises_when_missing_staging_directory_is_used_by_faucet(
+            self, tmp_path, monkeypatch, faucet, staging) -> None:
+        """A missing staging directory stops a run that needs it with an
+        error naming it as configured, and it is not created.
+        """
 
         # Move the test to the temporal directory.
         monkeypatch.chdir(tmp_path)
 
-        # Build a setup using the mode provided by 'faucet'.
+        # Build a setup whose staging directory could be created, but is not
+        # there.
         setup = self.make_check_setup(tmp_path, relative_paths=True, faucet=faucet)
+        setup.staging_directory = staging.format(root=tmp_path)
+        message = f'Staging directory does not exist: {setup.staging_directory}.'
 
-        # Forces a non-existent staging directory.
-        setup.staging_directory = 'missing_staging'
-
-        # Simulate that the directory cannot be created in order to trigger the
-        # exception.
-        monkeypatch.setattr(
-            'pds.naif_pds4_bundler.classes.setup.os.mkdir',
-            Mock(side_effect=OSError('permission denied')),
-        )
-
-        # check_configuration raises NPBError directly. Also, checks the
-        # returned message.
-        with pytest.raises(NPBError,
-                           match='Staging directory cannot be created: '
-                                 'missing_staging\\.'):
+        # Check the configuration, which stops with the error.
+        with pytest.raises(NPBError, match=re.escape(message)):
             setup.check_configuration()
 
-    def test_staging_directory_creation_propagates_unrelated_exception(
-            self, tmp_path, monkeypatch) -> None:
-        """A bug in os.mkdir() that isn't a filesystem failure (here a
-        stand-in TypeError) must propagate, not be silently reported as
-        "Staging directory cannot be created" - proving except OSError no
-        longer masks it."""
-
-        # Move the test to the temporal directory.
-        monkeypatch.chdir(tmp_path)
-
-        # Build a setup using a faucet that needs the staging directory.
-        setup = self.make_check_setup(tmp_path, relative_paths=True, faucet='bundle')
-
-        # Forces a non-existent staging directory.
-        setup.staging_directory = 'missing_staging'
-
-        monkeypatch.setattr(
-            'pds.naif_pds4_bundler.classes.setup.os.mkdir',
-            Mock(side_effect=TypeError('boom')),
-        )
-
-        with pytest.raises(TypeError, match='boom'):
-            setup.check_configuration()
+        # The staging directory was not created.
+        assert not (tmp_path / 'missing_staging').exists()
 
     def test_raises_when_bundle_directory_is_missing_for_used_faucet(
             self, tmp_path, monkeypatch) -> None:
@@ -1177,30 +1113,20 @@ class TestSetupCheckConfiguration:
         ('staging_directory', 'missing_staging'),
         ('bundle_directory', 'missing_bundle'),
         ('kernels_directory', ['missing_kernels']),
-    ], ids=['working_directory_missing', 'staging_directory_uncreatable',
+    ], ids=['working_directory_missing', 'staging_directory_missing',
             'bundle_directory_missing', 'kernel_directory_missing'])
     def test_restores_process_cwd_after_directory_validation_failure(
             self, tmp_path, monkeypatch, attribute, bad_value) -> None:
         """Feeds check_configuration a directory that fails validation and checks
         we end up in the same working directory we started in. One case for
         each kind of directory: a missing working directory, a staging
-        directory that can't be created, a missing bundle directory and a
+        directory that doesn't exist, a missing bundle directory and a
         missing kernels' directory.
-
-        os.mkdir is made to fail in every case, patched only after the fixture
-        has created its own directories so the patch doesn't reach into
-        make_check_setup(). Only the staging one actually gets there, but
-        patching it everywhere lets all four share the same test body.
         """
         monkeypatch.chdir(tmp_path)
 
         setup = self.make_check_setup(tmp_path, relative_paths=True)
         setattr(setup, attribute, bad_value)
-
-        monkeypatch.setattr(
-            'pds.naif_pds4_bundler.classes.setup.os.mkdir',
-            Mock(side_effect=OSError('permission denied')),
-        )
 
         original_cwd = os.getcwd()
 
@@ -2258,10 +2184,6 @@ class TestSetupCheckDistinctDirectories:
 
 class TestSetupResolveDirectories:
 
-    # A relative staging directory whose parent doesn't exist, so it can't be
-    # created.
-    NO_PARENT = Path('no_parent', 'npb_staging')
-
     @pytest.fixture(autouse=True)
     def run_inside_tmp_path(self, tmp_path, monkeypatch) -> None:
         """Runs every test with tmp_path as the current directory, so the
@@ -2349,29 +2271,6 @@ class TestSetupResolveDirectories:
             str(tmp_path / 'work'), str(tmp_path / expected_staging),
             str(tmp_path / 'bundle'), [str(tmp_path / 'k1')])
 
-    def test_creates_a_missing_staging_directory_and_leaves_it_as_configured(
-            self, tmp_path) -> None:
-        """A staging directory that doesn't exist is created, and keeps the
-        value it was configured with instead of becoming an absolute path.
-        """
-
-        # Build a setup whose staging directory does not exist yet.
-        setup = self.make_directories_setup(
-            tmp_path, ['work', 'bundle', 'k1'], Path('work'),
-            Path('npb_new_staging'), Path('bundle'), [Path('k1')])
-
-        # Run the resolution.
-        setup._resolve_directories()
-
-        # The other directories are resolved, the staging one is not, and it
-        # now exists on disk.
-        resolved = (setup.working_directory, setup.staging_directory,
-                    setup.bundle_directory, setup.kernels_directory)
-        assert resolved == (
-            str(tmp_path / 'work'), 'npb_new_staging',
-            str(tmp_path / 'bundle'), [str(tmp_path / 'k1')])
-        assert (tmp_path / 'npb_new_staging').is_dir()
-
     @pytest.mark.parametrize(
         'existing, staging, bundle, kernels, expected_message', [
             pytest.param(
@@ -2385,17 +2284,16 @@ class TestSetupResolveDirectories:
                 'Directory does not exist: missing_kernels.',
                 id='missing_kernels_directory'),
             pytest.param(
-                ['work', 'bundle', 'k1'], NO_PARENT, Path('bundle'),
-                [Path('k1')],
-                f'Staging directory cannot be created: {NO_PARENT}.',
-                id='staging_directory_cannot_be_created')])
+                ['work', 'bundle', 'k1'], Path('missing_staging'),
+                Path('bundle'), [Path('k1')],
+                'Staging directory does not exist: missing_staging.',
+                id='missing_staging_directory')])
     def test_raises_npb_error_for_missing_directories(
             self, tmp_path, existing, staging, bundle, kernels,
             expected_message) -> None:
-        """A missing bundle or kernels directory, or a staging directory that
-        cannot be created, raises an NPBError that names it when the faucet
-        needs it. The working directory, which is checked first, has already
-        been resolved by then.
+        """A missing bundle, kernels or staging directory raises an NPBError
+        that names it when the faucet needs it. The working directory, which is
+        checked first, has already been resolved by then.
         """
 
         # Create the directories this case says exist and build a setup that
@@ -2461,32 +2359,32 @@ class TestSetupResolveDirectories:
             tmp_path / 'staging' / 'maven_spice')
 
     @pytest.mark.parametrize('faucet', ['plan', 'list', 'checks'])
-    def test_uncreatable_staging_only_warns_for_faucets_that_do_not_need_it(
+    def test_missing_staging_only_warns_for_faucets_that_do_not_need_it(
             self, tmp_path, caplog, faucet) -> None:
         """With the 'plan', 'list' or 'checks' faucet, a staging directory
-        that cannot be created only logs warnings, and it keeps the value it
-        was configured with.
+        that doesn't exist only logs a warning, it keeps the value it was
+        configured with, and it is not created.
         """
 
-        # Build a setup whose staging directory has no parent to be created
-        # in, run with the faucet under test.
+        # Build a setup whose staging directory does not exist, run with the
+        # faucet under test.
         setup = self.make_directories_setup(
-            tmp_path, ['work', 'bundle', 'k1'], Path('work'), self.NO_PARENT,
-            Path('bundle'), [Path('k1')], faucet=faucet)
+            tmp_path, ['work', 'bundle', 'k1'], Path('work'),
+            Path('missing_staging'), Path('bundle'), [Path('k1')],
+            faucet=faucet)
 
         # Run the resolution while capturing everything it logs.
         with caplog.at_level(logging.INFO):
             setup._resolve_directories()
 
-        # The warnings come in order, the staging directory is as configured,
-        # and the bundle one was resolved.
+        # The only log is the warning, the staging directory is as
+        # configured and still missing, and the bundle one was resolved.
         logs = [(level, message) for _, level, message in caplog.record_tuples]
         assert logs == [
-            (logging.WARNING,
-             f"-- Creating staging directory: {self.NO_PARENT}/maven_spice."),
-            (logging.WARNING, "-- Staging directory cannot be created but "
-                              f"is not used with {faucet} faucet.")]
-        assert setup.staging_directory == str(self.NO_PARENT)
+            (logging.WARNING, "-- Staging directory does not exist but is not"
+                              f" used with {faucet} faucet.")]
+        assert setup.staging_directory == 'missing_staging'
+        assert not (tmp_path / 'missing_staging').exists()
         assert setup.bundle_directory == str(tmp_path / 'bundle')
 
     @pytest.mark.parametrize('pds_version, expected_name', [
