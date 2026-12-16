@@ -100,6 +100,10 @@ The staging directory is used by NPB to copy the input files to, and to generate
 the archive increment. This directory could be empty for every NPB run or could
 contain the files of the previous increment.
 
+The staging directory must exist before NPB is run, even if it is empty: NPB
+does not create it. The exception is a run with ``-f, --faucet`` set to
+``plan``, ``list`` or ``checks``, which only logs a warning and continues.
+
 NAIF recommends you clear this directory for every archive release.
 
 
