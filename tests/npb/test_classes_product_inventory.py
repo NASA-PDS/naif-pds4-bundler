@@ -21,10 +21,10 @@ MODULE = "pds.naif_pds4_bundler.classes.product.product_inventory"
 class RecordingInventory(InventoryProduct):
     """Inventory whose hooks note the creation time they can read."""
 
-    def _set_location(self) -> None:
+    def _set_identity(self) -> None:
         self.path = "staging/collection_inventory_v001.csv"
-        self.time_in_set_location = self.creation_time
-        self.path_current_in_set_location = self.path_current
+        self.time_in_set_identity = self.creation_time
+        self.path_current_in_set_identity = self.path_current
 
     def write_product(self) -> None:
         self.time_in_write_product = self.creation_time
@@ -38,7 +38,7 @@ class TestInventoryProductInit:
     """Tests for the order of the constructor."""
 
     def test_hooks_can_read_the_creation_time(self, inventory_helpers):
-        """The location and write hooks see the creation time of the setup.
+        """The identity and write hooks see the creation time of the setup.
 
         The base constructor runs before them, so reading it does not raise
         an AttributeError.
@@ -53,15 +53,15 @@ class TestInventoryProductInit:
             obj = RecordingInventory(setup, collection)
 
         # Both hooks read the creation time while the inventory was built
-        assert obj.time_in_set_location == "2026-05-27T10:20:30Z"
+        assert obj.time_in_set_identity == "2026-05-27T10:20:30Z"
         assert obj.time_in_write_product == "2026-05-27T10:20:30Z"
 
     def test_path_current_is_empty_before_the_hooks_run(
             self, inventory_helpers):
         """Without a previous inventory, path_current is empty.
 
-        It is already there when the location hook runs, which is where a
-        version-specific class looks for the previous inventory.
+        It is already there when the identity hook runs, so a version-specific
+        class can replace it and PDS3 can leave it as it is.
         """
         # A setup and a collection, and no previous inventory anywhere
         setup = inventory_helpers.make_setup()
@@ -72,7 +72,7 @@ class TestInventoryProductInit:
             obj = RecordingInventory(setup, collection)
 
         # The hook saw it empty, and it is still empty afterwards
-        assert obj.path_current_in_set_location == ""
+        assert obj.path_current_in_set_identity == ""
         assert obj.path_current == ""
 
 
@@ -234,7 +234,7 @@ def test_inventory_subclass_hierarchy(subclass, version_base):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("hook", [
-    pytest.param("_set_location", id="set_location"),
+    pytest.param("_set_identity", id="set_identity"),
     pytest.param("write_product", id="write_product"),
     pytest.param("validate", id="validate"),
 ])

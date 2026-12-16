@@ -15,7 +15,7 @@ from ...utils import type_to_extension
 class InventoryPDS3Product(InventoryProduct, PDS3Product):
     """Collection inventory product of a PDS3 archive (the index file)."""
 
-    def _set_location(self) -> None:
+    def _set_identity(self) -> None:
         """Set the path and name of the PDS3 index file."""
         self.path = f"{self.setup.staging_directory}/index/index.tab"
         self.name = "index.tab"
