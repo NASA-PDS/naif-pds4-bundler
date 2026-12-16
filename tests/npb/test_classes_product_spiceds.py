@@ -2,16 +2,20 @@
 import logging
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch, PropertyMock
 
 import pytest
 
+from pds.naif_pds4_bundler.classes.product.product_pds4 import PDS4Product
 from pds.naif_pds4_bundler.classes.product.product_spiceds import SpicedsProduct
 from pds.naif_pds4_bundler.classes.exceptions import NPBError
 from pds.naif_pds4_bundler.classes.run_state import RunState
 
 # Module path used as the anchor for every patch target.
 _MODULE = 'pds.naif_pds4_bundler.classes.product.product_spiceds'
+# Where Product is defined, to patch the methods the spiceds inherits.
+_BASE = 'pds.naif_pds4_bundler.classes.product.product.Product'
 # find_latest_versioned_file globs candidates itself now via Path.glob, so
 # that's what's patched here instead of anything in this module.
 _GLOB_GLOB = 'pathlib.Path.glob'
@@ -82,9 +86,9 @@ def base_init_patches(fake_product_init):
         patch.object(SpicedsProduct, '_check_cr'),
         patch.object(SpicedsProduct, '_check_product', return_value=True),
         patch.object(SpicedsProduct, '_compare'),
-        patch(f'{_MODULE}.Product.__init__', autospec=True,
+        patch(f'{_BASE}.__init__', autospec=True,
               side_effect=fake_product_init),
-        patch(f'{_MODULE}.Product.derive_file_attributes')]
+        patch(f'{_BASE}.derive_file_attributes')]
 
 
 # ---------------------------------------------------------------------------
@@ -250,9 +254,9 @@ class TestSpicedsProductInit:
         # the derivation of file attributes by a mock, so both calls can be
         # inspected.
         with patch(_GLOB_GLOB, return_value=[_PREVIOUS_SPICEDS]), \
-                patch(f'{_MODULE}.Product.__init__', autospec=True,
+                patch(f'{_BASE}.__init__', autospec=True,
                       side_effect=fake_product_init) as base_init, \
-                patch(f'{_MODULE}.Product.derive_file_attributes') as derive:
+                patch(f'{_BASE}.derive_file_attributes') as derive:
             product = SpicedsProduct(setup, collection)
 
         # The base constructor ran once for this product and nothing was
@@ -576,3 +580,31 @@ class TestSpicedsProductCompare:
 
         messages = [(r[1], r[2]) for r in caplog.record_tuples]
         assert messages == expected
+
+
+# ===========================================================================
+# SpicedsProduct hierarchy
+# ===========================================================================
+
+def test_archive_path_comes_from_the_pds4_base(tmp_path) -> None:
+    """The archive path of a spiceds inside the '<acronym>_spice' directory
+    starts below that directory, even if 'pds_version' says '3'. The spiceds
+    is a PDS4 product.
+    """
+    # A spiceds built without running its constructor, inside a PDS4 bundle
+    # directory. The setup claims PDS3, which would send the fallback of
+    # Product to look for the volume id instead.
+    setup = SimpleNamespace(pds_version='3', volume_id='maven_1001',
+                            mission_acronym='maven')
+    product = make_spiceds_without_init(
+        setup=setup,
+        _registered_path=str(
+            tmp_path / 'maven_spice' / 'document' / 'spiceds_v001.html'))
+
+    # Ask for the archive path.
+    archive_path = product.archive_path
+
+    # The path was cut at 'maven_spice', so the PDS4 base class answered and
+    # the setup was not consulted.
+    assert archive_path == Path('document', 'spiceds_v001.html')
+    assert issubclass(SpicedsProduct, PDS4Product)

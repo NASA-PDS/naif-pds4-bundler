@@ -4,13 +4,13 @@ import os
 import shutil
 from types import SimpleNamespace
 
-from .product import Product
+from .product_pds4 import PDS4Product
 from ..exceptions import NPBError
 from ...utils import add_carriage_return
 from ...utils import md5
 
 
-class ReadmeProduct(Product):
+class ReadmeProduct(PDS4Product):
     """Class to generate the Readme Product.
 
     :param setup:  NPB execution setup object

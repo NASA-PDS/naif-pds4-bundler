@@ -1,11 +1,13 @@
 """Unit tests for PDS3DocumentProduct class."""
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from pds.naif_pds4_bundler.classes.product import PDS3DocumentProduct
+from pds.naif_pds4_bundler.classes.product.product_pds3 import PDS3Product
 
 # ---------------------------------------------------------------------------
 # Helpers / shared fixtures
@@ -181,3 +183,31 @@ class TestPDS3DocumentProductInit:
 
         messages = [(r[1], r[2]) for r in caplog.record_tuples]
         assert messages == expected
+
+
+# ---------------------------------------------------------------------------
+# PDS3DocumentProduct hierarchy
+# ---------------------------------------------------------------------------
+
+def test_archive_path_comes_from_the_pds3_base(tmp_path) -> None:
+    """The archive path of a PDS3 document inside the volume directory
+    starts below that directory, even if 'pds_version' says '4'. The
+    document is a PDS3 product.
+    """
+    # A document built without running its constructor, inside a PDS3 volume
+    # directory. The setup claims PDS4, which would send the fallback of
+    # Product to look for '<acronym>_spice' instead.
+    setup = SimpleNamespace(pds_version='4', volume_id='mslsp_1000',
+                            mission_acronym='msl')
+    product = PDS3DocumentProduct.__new__(PDS3DocumentProduct)
+    product.setup = setup
+    product._registered_path = str(
+        tmp_path / 'mslsp_1000' / 'catalog' / 'release.cat')
+
+    # Ask for the archive path.
+    archive_path = product.archive_path
+
+    # The path was cut at 'mslsp_1000', so the PDS3 base class answered and
+    # the setup was not consulted.
+    assert archive_path == Path('catalog', 'release.cat')
+    assert issubclass(PDS3DocumentProduct, PDS3Product)
