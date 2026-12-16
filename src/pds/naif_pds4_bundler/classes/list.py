@@ -21,6 +21,7 @@ from ..utils import compare_files
 from ..utils import extension_to_type
 from ..utils import extract_comment
 from ..utils import FILE_READ_ERRORS
+from ..utils import normalize_to_list
 from ..utils import product_mapping
 from ..utils import spice_exception_handler
 
@@ -161,9 +162,15 @@ class KernelList:
                                     #    * extracted form the filename
                                     #    * defined in the configuration file.
                                     #
+                                    # On plain text 'in' searches the string,
+                                    # and on an empty entry it fails.
+                                    attributes = (
+                                        value if isinstance(value, dict) else {}
+                                    )
+
                                     if (
-                                        "@pattern" in patterns[el]
-                                        and patterns[el]["@pattern"].lower() == "kernel"
+                                        "@pattern" in attributes
+                                        and attributes["@pattern"].lower() == "kernel"
                                     ):
                                         #
                                         # When extracted from the filename, the keyword  is matched in between patterns.
@@ -211,8 +218,8 @@ class KernelList:
                                             mapping = mapping.replace("$" + el, value)
 
                                     elif (
-                                        "@file" in patterns[el]
-                                        and patterns[el]["@file"].lower() == "comment"
+                                        "@file" in attributes
+                                        and attributes["@file"].lower() == "comment"
                                     ):
                                         #
                                         # Extracting the value from the comment
@@ -238,36 +245,10 @@ class KernelList:
                                             )
 
                                     else:
-                                        #
-                                        # For non-kernels the value is based
-                                        # on the value within the tag that
-                                        # needs to be provided by the user;
-                                        # there is no way this can be done
-                                        # automatically.
-                                        #
-
-                                        #
-                                        # First we convert into a list in
-                                        # case there is just one
-                                        #
-                                        patterns_el = patterns[el]
-                                        if not isinstance(patterns_el, list):
-                                            patterns_el = [patterns_el]
-                                        for val in patterns_el:
-                                            try:
-                                                if val["@value"] in kernel:
-                                                    value = val["#text"]
-                                            except KeyError:
-                                                raise NPBError(
-                                                    f"Error generating kernel list with {kernel}. "
-                                                    f"Consider reviewing your NPB setup."
-                                                )
-
-                                        if isinstance(value, (list, dict)):
-                                            raise NPBError(
-                                                f"-- Kernel {kernel} description could not be updated with "
-                                                f"pattern."
-                                            )
+                                        # The user provides the value.
+                                        value = self._select_pattern_value(
+                                            patterns[el], kernel, el
+                                        )
 
                                     description = description.replace("$" + el, value)
 
@@ -388,11 +369,11 @@ class KernelList:
                 token = kernel_list.replace("_", ".").split(".")[-3]
                 try:
                     release_list.append(int(token))
-                except ValueError:
+                except ValueError as error:
                     raise NPBError(
                         f"Non-numeric release token '{token}' in kernel list filename "
                         f"'{os.path.basename(kernel_list)}'."
-                    )
+                    ) from error
                 with open(kernel_list, "r", encoding='utf-8') as lst:
                     for line in lst:
                         c.write(line)
@@ -400,8 +381,8 @@ class KernelList:
         try:
             if not self._check_consecutive(release_list):
                 logging.warning('-- Incomplete Kernel lists available: %s', release_list)
-        except ValueError:
-            raise NPBError('-- No release kernel lists available.')
+        except ValueError as error:
+            raise NPBError('-- No release kernel lists available.') from error
 
         self.complete_list = complete_list
 
@@ -1260,6 +1241,49 @@ class KernelList:
         return error
 
     @staticmethod
+    def _select_pattern_value(entries: list | dict | str | None,
+                              kernel: str, placeholder: str) -> str:
+        """Pick the text that replaces a placeholder for a kernel.
+
+        :param entries: Configuration entry, or list of entries.
+        :param kernel: Kernel name.
+        :param placeholder: Placeholder name.
+        :raises NPBError: if an entry is not a dictionary or has no 'value',
+            a matching entry has no text, or no entry matches.
+        """
+        value = None
+        for entry in normalize_to_list(entries):
+            try:
+                # The text is only read for a matching entry,
+                # and the last match wins.
+                if entry['@value'] in kernel:
+                    value = entry['#text']
+
+            # entry['@value']: KeyError if absent, TypeError if not a dict.
+            except (KeyError, TypeError) as error:
+                if isinstance(error, TypeError):
+                    problem = 'is plain text or empty'
+                elif error.args == ('@value',):
+                    # A KeyError carries the name of the missing key.
+                    problem = 'is missing its value attribute'
+                else:
+                    problem = 'is missing its text'
+
+                raise NPBError(
+                    f"Kernel {kernel}: an entry for placeholder ${placeholder} "
+                    f"under <patterns> {problem}."
+                ) from error
+
+        # No entry matched the kernel name.
+        if value is None:
+            raise NPBError(
+                f"-- Kernel {kernel} description could not be updated with "
+                f"pattern."
+            )
+
+        return value
+
+    @staticmethod
     def _check_permissions(path: str) -> None:
         """Check that the account running NPB can read a file.
 
@@ -1273,8 +1297,8 @@ class KernelList:
             with Path(path).open('rb') as f:
                 f.read(0)
 
-        except PermissionError:
+        except PermissionError as error:
             raise NPBError(
                 f"File {path} is not readable by the account that runs NPB. "
                 f"Update permissions."
-            )
+            ) from error

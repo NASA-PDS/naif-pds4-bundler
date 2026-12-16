@@ -646,13 +646,18 @@ class TestKernelListWriteList:
         ([{'@value': 'raw', '#text': 'RAW'},
           {'@value': 'rdr', '#text': 'RDR'}],
          'maven_rdr_index.bsp',
+         'Level RDR'),
+        # An entry without text is fine while no kernel needs it.
+        ([{'@value': 'raw'},
+          {'@value': 'rdr', '#text': 'RDR'}],
+         'maven_rdr_index.bsp',
          'Level RDR')])
     def test_write_list_replaces_configured_value_pattern(
             self, mocker, tmp_path, patterns_el, kernel,
             expected_description) -> None:
-        # This test, verify that $LEVEL is resolved from @value/#text
-        # configuration rules.
-
+        """The text of the entry whose 'value' is in the kernel name fills
+        the placeholder.
+        """
         # Prepare the needed mocks.
         mocks = self.patch_write_list_file_and_validation_boundaries(mocker)
 
@@ -729,12 +734,6 @@ class TestKernelListWriteList:
          'Kernel pattern not found in comment area of maven_kernel_v01.bc.'),
         ({r'^maven_level\.tab$': {
             'description': 'Level $LEVEL',
-            'patterns': {'LEVEL': {'#text': 'SCI'}}}},
-         ['maven_level.tab'],
-         None,
-         'Error generating kernel list with maven_level.tab.'),
-        ({r'^maven_level\.tab$': {
-            'description': 'Level $LEVEL',
             'patterns': {'LEVEL': {'@value': 'not-present-in-kernel-name',
                                    '#text': 'SCI'}}}},
          ['maven_level.tab'],
@@ -750,6 +749,9 @@ class TestKernelListWriteList:
     def test_write_list_reports_invalid_pattern_configurations(
             self, mocker, tmp_path, kernel_list_config, kernels, comment_lines,
             expected_error) -> None:
+        """A pattern that cannot give a value for the kernel raises an
+        NPBError and the list is not validated.
+        """
 
         # Build the needed mocks.
         mocks = self.patch_write_list_file_and_validation_boundaries(mocker)
@@ -773,6 +775,44 @@ class TestKernelListWriteList:
         # Check the validate call.
         mocks.validate.assert_not_called()
         assert kernel_list.list_name == ''
+
+    @pytest.mark.parametrize('entries, problem, cause', [
+        pytest.param({'#text': 'SCI'}, 'is missing its value attribute',
+                     KeyError, id='no-value'),
+        pytest.param({'@value': 'level'}, 'is missing its text',
+                     KeyError, id='no-text'),
+        pytest.param('SCI', 'is plain text or empty',
+                     TypeError, id='plain-text'),
+        pytest.param(None, 'is plain text or empty',
+                     TypeError, id='empty'),
+        pytest.param([{'@value': 'level', '#text': 'SCI'}, 'SCI'],
+                     'is plain text or empty',
+                     TypeError, id='good-and-plain-text')])
+    def test_write_list_reports_malformed_pattern_entry(
+            self, mocker, tmp_path, entries, problem, cause) -> None:
+        """A malformed entry raises an NPBError that names the kernel, the
+        placeholder and the problem, and keeps the original error as its cause.
+        """
+        # Configure one kernel whose description needs the entry under test.
+        mocks = self.patch_write_list_file_and_validation_boundaries(mocker)
+
+        kernel_list, _, _ = self.make_kernel_list(
+            tmp_path,
+            kernel_list_config={r'^maven_level\.tab$': {
+                'description': 'Level $LEVEL',
+                'patterns': {'LEVEL': entries}}},
+            kernels=['maven_level.tab'])
+
+        expected = ('Kernel maven_level.tab: an entry for placeholder $LEVEL '
+                    f'under <patterns> {problem}.')
+
+        # Write the list, which stops at the malformed entry.
+        with pytest.raises(NPBError, match=re.escape(expected)) as excinfo:
+            kernel_list.write_list()
+
+        # The original error is chained and the list is never validated.
+        assert isinstance(excinfo.value.__cause__, cause)
+        mocks.validate.assert_not_called()
 
     def test_write_list_uses_real_fill_template_to_create_output_file(
             self, mocker, tmp_path) -> None:
@@ -2009,21 +2049,23 @@ class TestKernelListWriteCompleteList:
 
     def test_write_complete_list_raises_on_no_release_lists(
             self, mocker, tmp_path) -> None:
-        # Verify the empty-input path: when no release lists are found,
-        # check_consecutive([]) raises ValueError (via max() on an empty
-        # sequence), which write_complete_list catches and re-raises as
-        # NPBError, with the same message that used to be a plain warning.
-
+        """With no release lists, an NPBError caused by a ValueError is
+        raised and the complete list is left empty.
+        """
         # Mock the validate_complete call so this test isolates the
         # empty-release-list path.
         validate_complete_mock = mocker.patch.object(KernelList, 'validate_complete',
                                                      autospec=True)
 
-        # Create a KernelList instance with a temporal and empty working_directory
+        # An empty working directory makes max() fail on an empty list.
         kernel_list, _, output_path = self.make_kernel_list(tmp_path)
 
-        with pytest.raises(NPBError, match='No release kernel lists available.'):
+        with pytest.raises(
+                NPBError,
+                match='No release kernel lists available.') as excinfo:
             kernel_list.write_complete_list()
+
+        assert isinstance(excinfo.value.__cause__, ValueError)
 
         # Check that the file exists and is empty.
         assert output_path.exists()
@@ -2152,10 +2194,9 @@ class TestKernelListWriteCompleteList:
 
     def test_write_complete_list_raises_on_non_numeric_release_token(
             self, tmp_path) -> None:
-        # Verify that a kernel list filename whose release token cannot be
-        # converted to int causes NPBError to be raised with a message that
-        # identifies both the bad token and the filename.
-
+        """A release token that is not a number raises an NPBError that
+        names the token and the file, caused by a ValueError.
+        """
         kernel_list, _, _ = self.make_kernel_list(tmp_path)
         working_directory = Path(kernel_list.setup.working_directory)
 
@@ -2164,8 +2205,12 @@ class TestKernelListWriteCompleteList:
         bad_release = working_directory / 'maven_release_abc.kernel_list'
         bad_release.write_text('RELEASE BAD\n', encoding='utf-8')
 
-        with pytest.raises(NPBError, match="Non-numeric release token 'abc'"):
+        with pytest.raises(
+                NPBError,
+                match="Non-numeric release token 'abc'") as excinfo:
             kernel_list.write_complete_list()
+
+        assert isinstance(excinfo.value.__cause__, ValueError)
 
 
 class TestKernelListValidateComplete:
@@ -3627,7 +3672,9 @@ class TestKernelListCheckPermissions:
         KernelList._check_permissions(str(path))
 
     def test_check_permissions_unreadable_raises(self, monkeypatch, tmp_path):
-        """A file the account cannot read raises NPBError with the path."""
+        """A file the account cannot read raises an NPBError with the path,
+        caused by the PermissionError.
+        """
         def raise_permission_error(*_, **__):
             raise PermissionError()
 
@@ -3641,8 +3688,10 @@ class TestKernelListCheckPermissions:
             "Update permissions."
         )
 
-        with pytest.raises(NPBError, match=re.escape(expected)):
+        with pytest.raises(NPBError, match=re.escape(expected)) as excinfo:
             KernelList._check_permissions(str(fake_file))
+
+        assert isinstance(excinfo.value.__cause__, PermissionError)
 
 
 class TestKernelListFillTemplate:
