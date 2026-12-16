@@ -437,67 +437,77 @@ class TestBundleCopyToBundle:
             '-- Found 1 new file(s), copied 0 file(s) from staging directory.']
         assert caplog.messages == expected
 
-    def test_pds4_existing_non_binary_file_with_different_content_warns(
-            self, tmp_path, caplog
+    @pytest.mark.parametrize('name, new_content, old_content, expected', [
+        pytest.param(
+            'kernel.bsp', b'new', b'old',
+            ['-- File already exists and has not been copied: kernel.bsp'],
+            id='binary-lower-case-different'),
+        pytest.param(
+            'kernel.BSP', b'new', b'old',
+            ['-- File already exists and has not been copied: kernel.BSP'],
+            id='binary-upper-case-different'),
+        pytest.param(
+            'kernel.bc', b'new', b'old',
+            ['-- File already exists and has not been copied: kernel.bc'],
+            id='binary-lower-case-short-extension-different'),
+        pytest.param(
+            'kernel.BC', b'new', b'old',
+            ['-- File already exists and has not been copied: kernel.BC'],
+            id='binary-upper-case-short-extension-different'),
+        pytest.param(
+            'kernel.tf', b'new', b'old',
+            ['-- File already exists but content is different: kernel.tf',
+             '-- File already exists and has not been copied: kernel.tf'],
+            id='text-lower-case-different'),
+        pytest.param(
+            'kernel.TF', b'new', b'old',
+            ['-- File already exists but content is different: kernel.TF',
+             '-- File already exists and has not been copied: kernel.TF'],
+            id='text-upper-case-different'),
+        pytest.param(
+            'kernel.tsc', b'new', b'old',
+            ['-- File already exists but content is different: kernel.tsc',
+             '-- File already exists and has not been copied: kernel.tsc'],
+            id='text-lower-case-short-extension-different'),
+        pytest.param(
+            'kernel.tsc', b'same', b'same',
+            ['-- File already exists and has not been copied: kernel.tsc'],
+            id='text-lower-case-same'),
+        pytest.param(
+            'kernel.TSC', b'same', b'same',
+            ['-- File already exists and has not been copied: kernel.TSC'],
+            id='text-upper-case-same'),
+    ])
+    def test_pds4_existing_kernel_comparison_ignores_extension_case(
+            self, tmp_path, caplog, name, new_content, old_content, expected
     ):
-        """PDS4: an existing non-binary, non-label file whose content changed
-        logs a content-mismatch warning in addition to the skip warning."""
+        """PDS4: a kernel already in the bundle is never copied over. A
+        binary kernel is not compared with its staged copy, so only the
+        'not copied' warning is logged. A text kernel is compared, so a
+        different content adds the 'content is different' warning. The case
+        of the extension makes no difference, and the file in the bundle
+        keeps its content."""
+        # Stage a kernel and put a kernel with the same name in the bundle.
         setup, staging, bundle_dir = self._pds4_setup(tmp_path)
-        src = staging / "kernel.tsc"
-        src.write_text("new content")
+        src = staging / name
+        src.write_bytes(new_content)
         dst_dir = bundle_dir / f"{MISSION}_spice"
         dst_dir.mkdir(parents=True, exist_ok=True)
-        (dst_dir / "kernel.tsc").write_text("old content")
+        dst = dst_dir / name
+        dst.write_bytes(old_content)
         bundle = self._pds4_bundle(setup)
         bundle._new_files = [str(src)]
-        with caplog.at_level(logging.WARNING):
-            bundle.copy_to_bundle()
-        expected = [
-            '-- File already exists but content is different: kernel.tsc',
-            '-- File already exists and has not been copied: kernel.tsc',
-            '-- Found 1 new file(s), copied 0 file(s) from staging directory.']
-        assert caplog.messages == expected
 
-    def test_pds4_existing_non_binary_file_with_same_content_warns(
-            self, tmp_path, caplog
-    ):
-        """PDS4: an existing non-binary, non-label file whose content did not
-        change logs only the skip warning."""
-        setup, staging, bundle_dir = self._pds4_setup(tmp_path)
-        src = staging / "kernel.tsc"
-        src.write_text("same content")
-        dst_dir = bundle_dir / f"{MISSION}_spice"
-        dst_dir.mkdir(parents=True, exist_ok=True)
-        (dst_dir / "kernel.tsc").write_text("same content")
-        bundle = self._pds4_bundle(setup)
-        bundle._new_files = [str(src)]
+        # Copy the staged files to the bundle.
         with caplog.at_level(logging.WARNING):
             bundle.copy_to_bundle()
-        expected = [
-            '-- File already exists and has not been copied: kernel.tsc',
-            '-- Found 1 new file(s), copied 0 file(s) from staging directory.']
-        assert caplog.messages == expected
 
-    def test_pds4_existing_binary_file_skips_content_comparison(
-            self, tmp_path, caplog
-    ):
-        """PDS4: for binary-extension files (starting with 'b') the content
-        comparison is skipped; only the skip warning is logged, not the
-        'different content' warning."""
-        setup, staging, bundle_dir = self._pds4_setup(tmp_path)
-        src = staging / "kernel.bc"
-        src.write_bytes(b"new binary data")
-        dst_dir = bundle_dir / f"{MISSION}_spice"
-        dst_dir.mkdir(parents=True, exist_ok=True)
-        (dst_dir / "kernel.bc").write_bytes(b"old binary data")
-        bundle = self._pds4_bundle(setup)
-        bundle._new_files = [str(src)]
-        with caplog.at_level(logging.WARNING):
-            bundle.copy_to_bundle()
-        expected = [
-            '-- File already exists and has not been copied: kernel.bc',
-            '-- Found 1 new file(s), copied 0 file(s) from staging directory.']
-        assert caplog.messages == expected
+        # Only the expected warnings are logged, followed by the summary,
+        # and the bundle file is untouched.
+        summary = ('-- Found 1 new file(s), copied 0 file(s) from staging'
+                   ' directory.')
+        assert caplog.messages == expected + [summary]
+        assert dst.read_bytes() == old_content
 
     def test_pds4_label_mode_strips_spice_kernels_from_path(self, tmp_path):
         """PDS4 label mode: the ``spice_kernels`` segment is stripped so the
