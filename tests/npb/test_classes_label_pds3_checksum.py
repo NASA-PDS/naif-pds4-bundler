@@ -37,9 +37,6 @@ def _make_setup(tmp_path: Path, *, pds_version: str = "3") -> MagicMock:
     setup.staging_directory = str(tmp_path / "staging")
     setup.working_directory = str(tmp_path / "work")
     setup.eol_pds3 = "\r\n"
-    # args namespace expected by write_label
-    setup.args.silent = True
-    setup.args.verbose = False
 
     # MagicMock invents any attribute it is asked for, so the optional
     # settings that are not configured have to be removed.
