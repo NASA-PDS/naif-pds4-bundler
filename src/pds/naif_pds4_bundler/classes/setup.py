@@ -542,21 +542,18 @@ class Setup:
 
         Each directory is looked up under the directory NPB was run from
         and, failing that, under the filesystem root. The staging directory
-        has its own rules, described next to the code, and is created when
-        it does not exist. A missing bundle directory, or a staging
-        directory that cannot be created, is only tolerated for the 'plan',
-        'list' and 'checks' faucets.
+        has its own rules, described next to the code. It is never created:
+        it must exist beforehand. A missing bundle or staging directory is
+        only tolerated for the 'plan', 'list' and 'checks' faucets.
 
         Reads ``working_directory``, ``staging_directory``,
         ``bundle_directory``, ``kernels_directory``, ``pds_version``,
         ``mission_acronym``, ``volume_id`` and ``args.faucet``. Sets the
         first four to their resolved paths (the staging and bundle ones only
-        when they are found) and creates the staging directory on disk when
-        it is missing. The templates and readme checks need the resolved
+        when they are found). The templates and readme checks need the resolved
         paths, so they run after this one.
 
-        :raises NPBError: a directory is missing, or the staging directory
-            cannot be created
+        :raises NPBError: a directory is missing
         """
         cwd = os.getcwd()
 
@@ -579,40 +576,14 @@ class Setup:
         #   - absolute, or found only under the root: <root>/<value>, with
         #     the mission dir appended only if the configured value doesn't
         #     already contain it.
-        #   - not found: create <value> only, under cwd if it is relative.
-        #     The mission dir isn't appended and the attribute isn't updated.
+        #   - not found: the attribute isn't updated.
         under_cwd = os.path.join(cwd, self.staging_directory)
         root_candidate = os.path.join(Path(cwd).anchor, self.staging_directory)
 
         if not os.path.isabs(self.staging_directory) and os.path.isdir(under_cwd):
             self.staging_directory = os.path.join(under_cwd, mission_dir)
 
-        elif not os.path.isdir(root_candidate):
-            logging.warning(
-                '-- Creating staging directory: %s/%s.',
-                self.staging_directory, mission_dir)
-
-            #
-            # If the faucet is set to plan, kerlist, or checks, this is just
-            # fine. Otherwise, the non-existence must trigger an error.
-            #
-            try:
-                os.mkdir(under_cwd)
-
-            # os.mkdir fails with OSError: missing parent, or no permission.
-            except OSError:
-
-                if self.args.faucet in ["plan", "list", "checks"]:
-                    logging.warning('-- Staging directory cannot be created but'
-                                    ' is not used with %s faucet.',
-                                    self.args.faucet)
-
-                else:
-                    raise NPBError(
-                        f"Staging directory cannot be created: {self.staging_directory}."
-                    )
-
-        else:
+        elif os.path.isdir(root_candidate):
             # The mission dir check looks at the value as configured, not the
             # resolved path. Otherwise, a bare "maven_spice" would look like it
             # already had it.
@@ -621,6 +592,15 @@ class Setup:
 
             if append_mission_dir:
                 self.staging_directory += os.sep + mission_dir
+
+        elif self.args.faucet in ["plan", "list", "checks"]:
+            logging.warning('-- Staging directory does not exist but is not'
+                            ' used with %s faucet.', self.args.faucet)
+
+        else:
+            raise NPBError(
+                f"Staging directory does not exist: {self.staging_directory}."
+            )
 
         found = self._find_directory(self.bundle_directory, cwd)
 
