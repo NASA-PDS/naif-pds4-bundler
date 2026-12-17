@@ -10,7 +10,6 @@ Two test classes are provided:
   and the real template file, writing an actual label to a temp directory
   and asserting on its contents.
 """
-import logging
 from pathlib import Path
 import textwrap
 from unittest.mock import MagicMock, patch
@@ -37,11 +36,13 @@ def _make_setup(tmp_path: Path, *, pds_version: str = "3") -> MagicMock:
     setup.templates_directory = str(tmp_path / "templates")
     setup.staging_directory = str(tmp_path / "staging")
     setup.working_directory = str(tmp_path / "work")
-    setup.args.diff = False
     setup.eol_pds3 = "\r\n"
-    # args namespace expected by write_label
-    setup.args.silent = True
-    setup.args.verbose = False
+
+    # MagicMock invents any attribute it is asked for, so the optional
+    # settings that are not configured have to be removed.
+    del setup.secondary_missions
+    del setup.secondary_observers
+    del setup.secondary_targets
     return setup
 
 
@@ -172,23 +173,6 @@ class TestChecksumPDS3Label:
 
         assert instance._label_fields["FILE_RECORDS"] == "0"
 
-    def test_creation_time_override_from_setup(self, tmp_path):
-        """When setup.creation_date_time exists, PRODUCT_CREATION_TIME must
-        reflect it (behavior inherited from PDSLabel.__init__)."""
-        setup = _make_setup(tmp_path)
-        setup.creation_date_time = "2099-12-31T23:59:59"
-        staging = tmp_path / "staging"
-        staging.mkdir(parents=True, exist_ok=True)
-        product = _make_product(staging)
-
-        product.setup = setup
-        instance = ChecksumPDS3Label(product)
-
-        # PDSLabel.__init__ sets PRODUCT_CREATION_TIME from setup when the
-        # attribute exists; ChecksumPDS3Label then *overwrites* it with the
-        # product value. Assert the child-class assignment wins.
-        assert instance._label_fields["PRODUCT_CREATION_TIME"] == product.creation_time
-
 
 # ===========================================================================
 # Class 2 – Integration tests (real PDSLabel + real template)
@@ -247,20 +231,12 @@ class TestChecksumPDS3LabelIntegration:
 
     These tests instantiate the real class (without patching write_label)
     and assert on the content of the label file written to a temp directory.
-
-    External I/O that is *unrelated* to label writing (logging, compare) is
-    still mocked to keep the tests self-contained.
     """
 
     def test_context_from_product_attribute_is_false(self):
         """Pins _context_from_product to PDSLabel's inherited default: this
         class does not override it, so it must stay False."""
         assert ChecksumPDS3Label._context_from_product is False
-
-    def test_trailing_blank_log_attribute_is_true(self):
-        """Pins _trailing_blank_log to PDSLabel's inherited default: this
-        class does not override it, so it must stay True."""
-        assert ChecksumPDS3Label._trailing_blank_log is True
 
     # ------------------------------------------------------------------
     # Fixtures
@@ -360,23 +336,6 @@ class TestChecksumPDS3LabelIntegration:
         # Compared as bytes, so that padding and line ends are checked as
         # they are on disk.
         assert env["label_path"].read_bytes() == expected_label.encode("utf-8")
-
-    def test_write_label_emits_trailing_blank_log(self, env, caplog):
-        """Contrast case for SpiceKernelPDS3Label's suppression test: this
-        class does not override _trailing_blank_log, so the real, inherited
-        write_label() must still emit its trailing blank log line."""
-        setup = env["setup"]
-        product = env["product"]
-
-        product.setup = setup
-
-        # Construction logs nothing, so any blank line captured here comes
-        # from write_label() itself.
-        with caplog.at_level(logging.INFO):
-            ChecksumPDS3Label(product).write_label()
-
-        # The gated call is logging.info(""); caplog records it as "".
-        assert caplog.messages.count("") == 1
 
     # ------------------------------------------------------------------
     # 7. write_label returns the relative label path

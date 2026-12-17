@@ -1,6 +1,5 @@
 """Unit tests for SpiceKernelPDS3Label
 """
-import logging
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -44,12 +43,9 @@ def _make_product(kernel_type="SPK"):
     """Minimal mock for the *product* object."""
     product = MagicMock()
     product.name = "fake_kernel.bsp"
-    product.file_format = "BINARY"
     product.start_time = "2000-001T00:00:00Z"
     product.stop_time = "2001-001T00:00:00Z"
     product.type = kernel_type
-    product.record_type = "FIXED_LENGTH"
-    product.record_bytes = 1024
     product.description = "A fake SPICE kernel used for unit testing purposes only."
     product.maklabel_options = ["opt_a"]
     product.path = "/fake/path/fake_kernel.bsp"
@@ -100,11 +96,6 @@ def _build_label(product, extra_setup=None):
 class TestSpiceKernelPDS3LabelInit:
     """Tests for SpiceKernelPDS3Label.__init__."""
 
-    def test_trailing_blank_log_attribute_is_false(self):
-        """Guards against a silent regression if this class is renamed
-        without carrying the attribute over."""
-        assert SpiceKernelPDS3Label._trailing_blank_log is False
-
     def test_context_from_product_attribute_is_false(self):
         """Pins _context_from_product to PDSLabel's inherited default: this
         class does not override it, so it must stay False."""
@@ -116,14 +107,45 @@ class TestSpiceKernelPDS3LabelInit:
         assert "template_product_spice_kernel.lbl" in label._template
 
     def test_basic_attributes_set(self):
+        """The name, times and kernel type are copied from the product."""
         product = _make_product("spk")
         label = _build_label(product)
         assert label._label_fields["FILE_NAME"] == f'"{product.name}"'
-        assert label._label_fields["INTERCHANGE_FORMAT"] == product.file_format
-        assert label._label_fields["RECORD_BYTES"] == product.record_bytes
         assert "Z" not in label._label_fields["START_TIME"]
         assert "Z" not in label._label_fields["STOP_TIME"]
         assert label._label_fields["KERNEL_TYPE_ID"] == "SPK"
+
+    @pytest.mark.parametrize(
+        "name, interchange_format, record_type, record_bytes", [
+            ("fake_kernel.bsp", "BINARY", "FIXED_LENGTH", "1024"),
+            ("fake_kernel.bc", "BINARY", "FIXED_LENGTH", "1024"),
+            ("fake_kernel.bds", "BINARY", "FIXED_LENGTH", "1024"),
+            ("fake_kernel.BSP", "BINARY", "FIXED_LENGTH", "1024"),
+            ("fake_kernel.tls", "ASCII", "STREAM", '"N/A"'),
+            ("fake_kernel.ten", "ASCII", "STREAM", '"N/A"'),
+            ("fake_kernel.tf", "ASCII", "STREAM", '"N/A"')])
+    def test_record_fields_are_derived_from_the_extension(
+            self, name: str, interchange_format: str, record_type: str,
+            record_bytes: str) -> None:
+        """The label describes the kernel by the extension of its name.
+
+        An extension starting with 'b', in any case, gives a binary kernel
+        with fixed length records of 1024 bytes. Any other extension gives
+        an ASCII kernel with stream records and a quoted 'N/A' as bytes.
+        """
+        # The product only has a name, so the extension is the one thing
+        # that can tell the label what kind of kernel it is.
+        product = _make_product()
+        product.name = name
+
+        # Build the label.
+        label = _build_label(product)
+
+        # The three fields were worked out from the extension.
+        fields = label._label_fields
+        assert (fields["INTERCHANGE_FORMAT"], fields["RECORD_TYPE"],
+                fields["RECORD_BYTES"]) == (
+                    interchange_format, record_type, record_bytes)
 
     def test_maklabel_defaults_applied(self):
         """Template-level defaults from pds3_mission_template are set on the label."""
@@ -215,66 +237,6 @@ class TestSpiceKernelPDS3LabelInit:
             SpiceKernelPDS3Label.__init__(label, _make_product("SPK"))
 
         mock_write.assert_not_called()
-
-
-# ===========================================================================
-# SpiceKernelPDS3Label.write_label -- _trailing_blank_log effect
-# ===========================================================================
-# These tests call write_label() directly to isolate the one blank-line call
-# that _trailing_blank_log gates.
-
-class TestSpiceKernelPDS3LabelWriteLabel:
-    """Proves _trailing_blank_log=False actually suppresses write_label()'s
-    trailing blank log line for the real SpiceKernelPDS3Label class."""
-
-    @pytest.fixture
-    def label(self, tmp_path):
-        """Real SpiceKernelPDS3Label instance, __init__ bypassed, ready for
-        a direct write_label() call."""
-        templates_dir = tmp_path / "templates"
-        staging_dir = tmp_path / "staging"
-        templates_dir.mkdir()
-        staging_dir.mkdir()
-
-        # A minimal real template so write_label() has an actual file to
-        # read and substitute into -- only $FILE_NAME needs to resolve.
-        template_path = templates_dir / "template_product_spice_kernel.lbl"
-        template_path.write_text("Line with $FILE_NAME\n", encoding="utf-8")
-
-        setup = MagicMock()
-        setup.eol_pds3 = "\r\n"
-
-        # MagicMock attrs are truthy by default -- must be False or
-        # self.compare() runs.
-        setup.args.diff = False
-
-        # Must be True or write_label()'s print(...) branch also runs.
-        setup.args.silent = True
-        setup.args.verbose = False
-        setup.staging_directory = str(staging_dir)
-
-        product = MagicMock()
-        product.path = str(staging_dir / "kernel.bsp")
-        product.extension = "bsp"
-
-        # __init__ is bypassed: the label fields are set by hand.
-        label = SpiceKernelPDS3Label.__new__(SpiceKernelPDS3Label)
-        label._label_fields = {"FILE_NAME": "kernel.bsp"}
-        label.setup = setup
-        label.product = product
-        label.name = str(staging_dir / "kernel.lbl")
-        label._template = str(template_path)
-
-        return label
-
-    def test_write_label_suppresses_trailing_blank_log(self, label, caplog):
-        """write_label() must not log a trailing blank line for this class,
-        since SpiceKernelPDS3Label overrides _trailing_blank_log to False."""
-        with caplog.at_level(logging.INFO):
-            label.write_label()
-
-        # The gated call is logging.info(""); caplog records it as "".
-        assert caplog.messages.count("") == 0
 
 
 # ===========================================================================

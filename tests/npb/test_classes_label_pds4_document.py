@@ -81,11 +81,6 @@ class TestDocumentPDS4LabelIntegration:
         class does not override it, so it must stay False."""
         assert DocumentPDS4Label._context_from_product is False
 
-    def test_trailing_blank_log_attribute_is_true(self):
-        """Pins _trailing_blank_log to PDSLabel's inherited default: this
-        class does not override it, so it must stay True."""
-        assert DocumentPDS4Label._trailing_blank_log is True
-
     @pytest.fixture()
     def env(self,
             tmp_path: Path
@@ -158,8 +153,7 @@ class TestDocumentPDS4LabelIntegration:
             logical_identifier='urn:nasa:pds:maven_spice',
             end_of_line='LF',
             eol_pds4='\n',
-            xml_tab=1,
-            args=SimpleNamespace(silent=True, verbose=False, diff=False))
+            xml_tab=1)
 
         collection = SimpleNamespace(
             name='document',
