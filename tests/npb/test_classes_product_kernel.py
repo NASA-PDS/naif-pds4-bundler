@@ -3,9 +3,11 @@ import logging
 import os
 import re
 from pathlib import Path
+from typing import Iterator
 from unittest.mock import MagicMock, mock_open, patch
 
 import pytest
+import spiceypy
 from spiceypy.utils.exceptions import SpiceyPyError
 
 from pds.naif_pds4_bundler.classes.product.product_kernel import SpiceKernelProduct
@@ -55,6 +57,8 @@ def make_collection():
 
 # Patch targets used throughout
 _MODULE = "pds.naif_pds4_bundler.classes.product.product_kernel"
+
+KERNELS = Path(__file__).parent.parent / "naif_pds4_bundler" / "data" / "kernels"
 
 
 @pytest.fixture(autouse=True)
@@ -636,6 +640,41 @@ class TestSpiceKernelProductCoverage:
             product.coverage()
 
         mock_spk.assert_called_once()
+
+    @pytest.fixture
+    def clear_spice(self) -> Iterator[None]:
+        """Close whatever a failed read leaves open in SPICE."""
+        yield
+        spiceypy.kclear()
+
+    @pytest.mark.usefixtures('clear_spice')
+    @pytest.mark.parametrize('kernel_type, source', [
+        pytest.param(
+            'spk', 'spk/maven_orb_rec_140922_150101_v1.bsp', id='spk'),
+        pytest.param('ck', 'ck/mro_sa_psp_210706_210712.bc', id='ck'),
+        pytest.param(
+            'pck', 'pck/earth_000101_260613_260317.bpc', id='binary_pck'),
+        pytest.param('dsk', 'dsk/deimos_k005_tho_v01.big.bds', id='dsk'),
+    ])
+    def test_unreadable_kernel_raises_npb_error(
+            self, tmp_path: Path, kernel_type: str, source: str) -> None:
+        """A kernel that SPICE cannot read for its coverage raises an NPBError
+        that keeps the SPICE error as its cause.
+        """
+        # Copy only the first 2 KB of a real kernel, as an interrupted
+        # transfer would, and build a product that points to that copy.
+        kernel = tmp_path / Path(source).name
+        with open(KERNELS / source, "rb") as complete_kernel:
+            kernel.write_bytes(complete_kernel.read(2048))
+        product = self._make_product_stub(make_setup(), kernel_type, str(kernel))
+        product.name = kernel.name
+
+        # Reading the coverage of the cut kernel has to fail.
+        with pytest.raises(NPBError) as error:
+            product.coverage()
+
+        # The failure comes from SPICE itself, not from an earlier NPB check.
+        assert isinstance(error.value.__cause__, SpiceyPyError)
 
 
 # ===========================================================================

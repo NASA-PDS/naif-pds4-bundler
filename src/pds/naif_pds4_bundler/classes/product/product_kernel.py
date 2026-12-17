@@ -231,6 +231,7 @@ class SpiceKernelProduct(Product):
 
         return maklabel_options
 
+    @spice_exception_handler
     def coverage(self) -> None:
         """Determine the product coverage."""
         system = "UTC"
