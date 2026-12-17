@@ -641,7 +641,7 @@ class TestSpiceKernelProductCoverage:
 
         mock_spk.assert_called_once()
 
-    @pytest.fixture()
+    @pytest.fixture
     def clear_spice(self) -> Iterator[None]:
         """Close whatever a failed read leaves open in SPICE."""
         yield
