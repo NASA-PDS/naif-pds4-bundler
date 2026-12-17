@@ -317,11 +317,9 @@ class ReleasePlan:
 
         :param kernels:  File names already selected for the plan.
         :param patterns: Kernel list patterns from the configuration.
-        :return: The new meta-kernel file name, once per matching pattern,
-                 or an empty list if none can be derived.
+        :return: A list with the new meta-kernel file name, or an empty list
+                 if none can be derived.
         """
-        result = []
-
         # If no meta-kernel was provided via configuration, try to infer
         # the one that needs to be generated.
         bundle_files = Path(self.setup.bundle_directory).rglob("*")
@@ -339,43 +337,33 @@ class ReleasePlan:
                 "-- No former meta-kernel found to generate "
                 "meta-kernel for the list."
             )
+            return []
 
-        else:
-            # A meta-kernel can only be generated from the bundle
-            # information if there are kernels in the plan to base it
-            # on.
-            if kernels:
+        # Filenames are zero-padded by version, so the lexicographically
+        # greatest one is also the newest.
+        mk_name = max(mks_in_dir)
 
-                # Filenames are zero-padded by version, so the
-                # lexicographically greatest one is also the newest.
-                mk_name = max(mks_in_dir)
+        # A meta-kernel can only be generated from the bundle information
+        # if there are kernels in the plan to base it on.
+        if not kernels or not any(re.match(p, mk_name) for p in patterns):
+            logging.error(
+                "-- No former meta-kernel found to generate "
+                "meta-kernel for the list."
+            )
+            return []
 
-                for pattern in patterns:
-                    if re.match(pattern, mk_name):
-                        version = re.findall(r"_v\d+", mk_name)[0]
+        version = re.findall(r"_v\d+", mk_name)[0]
 
-                        # Strip the "_v" prefix, bump the number, and
-                        # zero-pad back to the original width (e.g.
-                        # "_v01" -> "_v02", "_v009" -> "_v010").
-                        new_version = "_v" + str(int(version[2:]) + 1).zfill(
-                            len(version) - 2
-                        )
+        # Strip the "_v" prefix, bump the number, and zero-pad back to the
+        # original width (e.g. "_v01" -> "_v02", "_v009" -> "_v010").
+        new_version = "_v" + str(int(version[2:]) + 1).zfill(len(version) - 2)
 
-                        # Swap the old version substring for the new one
-                        # inside the filename.
-                        mk_new_name = mk_name.replace(version, new_version, 1)
+        # Swap the old version substring for the new one inside the filename.
+        mk_new_name = mk_name.replace(version, new_version, 1)
 
-                        logging.warning('-- Plan will include %s', mk_new_name)
+        logging.warning('-- Plan will include %s', mk_new_name)
 
-                        result.append(mk_new_name)
-
-            if not result:
-                logging.error(
-                    "-- No former meta-kernel found to generate "
-                    "meta-kernel for the list."
-                )
-
-        return result
+        return [mk_new_name]
 
     def _collect_orbnum_files(self) -> list:
         """Collect orbnum files from the orbnum directory.

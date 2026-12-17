@@ -875,14 +875,10 @@ def test_write_plan_mk_version_incremented_correctly(tmp_path):
     assert "maven_v010.tm" in plan_contents(setup)
 
 
-@pytest.mark.skip(reason="Bug not fixed yet.")
 def test_write_plan_no_duplicate_mk_appended(tmp_path):
-    """Even if multiple patterns match the MK name, it appears only once.
-
-    NOTE: This test documents the *desired* behavior after the bug fix
-    (loop appends MK once per matching pattern). It will FAIL against
-    the current unpatched code — that failure flags the bug.
-    """
+    """Even if multiple patterns match the MK name, it appears only once."""
+    # A kernel to base the meta-kernel on, and 'maven_v01.tm' already in
+    # the bundle.
     ker_dir = tmp_path / "kernels"
     ker_dir.mkdir()
     (ker_dir / "maven_sc_rec_200101_200201_v01.bsp").touch()
@@ -890,7 +886,7 @@ def test_write_plan_no_duplicate_mk_appended(tmp_path):
     bundle = tmp_path / "bundle"
     make_bundle_structure(bundle, "maven_v01.tm")
 
-    # Two patterns that both match the MK name
+    # Two patterns that both match the MK name.
     json_config = {
         r"maven_sc_rec_\d{6}_\d{6}_v\d+\.bsp": {"description": "SPK."},
         r"maven_v\d+\.tm": {"description": "MK v1."},
@@ -903,45 +899,13 @@ def test_write_plan_no_duplicate_mk_appended(tmp_path):
     )
     setup.bundle_directory = str(bundle)
 
+    # Write the plan, which infers the next meta-kernel from the bundle.
     rp = make_release_plan(setup)
     rp.write_plan()
 
+    # The plan has one meta-kernel line, with the next version.
     mk_lines = [ln for ln in plan_contents(setup) if ".tm" in ln]
-    assert len(mk_lines) == 1
-
-
-def test_write_plan_mk_matching_several_patterns_appended_per_match(tmp_path):
-    """A meta-kernel name matching several patterns is written to the plan
-    once per pattern it matches.
-
-    The test above holds the behavior we want; this one keeps the current
-    one visible until it is fixed.
-    """
-    # The bundle has 'maven_v01.tm' and both meta-kernel patterns match it.
-    ker_dir = tmp_path / "kernels"
-    ker_dir.mkdir()
-    (ker_dir / "maven_sc_rec_200101_200201_v01.bsp").touch()
-
-    bundle = tmp_path / "bundle"
-    make_bundle_structure(bundle, "maven_v01.tm")
-
-    json_config = {
-        r"maven_sc_rec_\d{6}_\d{6}_v\d+\.bsp": {"description": "SPK."},
-        r"maven_v\d+\.tm": {"description": "MK v1."},
-        r"maven_v\d\d\.tm": {"description": "MK v2."},
-    }
-    setup = make_setup(
-        tmp_path,
-        kernels_directory=[str(ker_dir)],
-        json_config=json_config,
-    )
-    setup.bundle_directory = str(bundle)
-
-    make_release_plan(setup).write_plan()
-
-    # The new version is in the plan twice, one per matching pattern.
-    mk_lines = [ln for ln in plan_contents(setup) if ".tm" in ln]
-    assert mk_lines == ["maven_v02.tm", "maven_v02.tm"]
+    assert mk_lines == ["maven_v02.tm"]
 
 
 def test_write_plan_mk_without_version_raises_index_error(tmp_path):
@@ -1588,11 +1552,12 @@ def test_metakernel_from_config_missing_file_raises(
             [(logging.WARNING, "-- Plan will include maven_v03.tm")],
             id="latest-one-is-used",
         ),
+        # Both patterns match 'maven_v01.tm'.
         pytest.param(
             ["maven_v01.tm"], ["a.bsp"], [MK_PATTERN, r"maven_v\d\d\.tm"],
-            ["maven_v02.tm", "maven_v02.tm"],
-            [(logging.WARNING, "-- Plan will include maven_v02.tm")] * 2,
-            id="one-entry-per-matching-pattern",
+            ["maven_v02.tm"],
+            [(logging.WARNING, "-- Plan will include maven_v02.tm")],
+            id="one-entry-for-several-matching-patterns",
         ),
     ],
 )
@@ -1600,12 +1565,10 @@ def test_metakernel_inferred_from_bundle(
         tmp_path, caplog, bundle_mks: list, kernels: list, patterns: list,
         expected: list, expected_logs: list):
     """The new meta-kernel is the latest one in the bundle with its version
-    increased by one, and it is returned once per pattern that matches it.
-    It is not generated, and a message says so, if the bundle has no
+    increased by one, and it is returned once even if several patterns match
+    it. It is not generated, and a message says so, if the bundle has no
     meta-kernel, the plan has no kernels or no pattern matches."""
-    # Meta-kernels are only looked for in a directory named 'mk'. The last
-    # case pins what the code does today with overlapping patterns: the
-    # same name is returned once per match.
+    # Meta-kernels are only looked for in a directory named 'mk'.
     mk_dir = tmp_path / "bundle" / "maven_spice" / "spice_kernels" / "mk"
     mk_dir.mkdir(parents=True)
     for name in bundle_mks:
