@@ -3,7 +3,6 @@ import datetime
 import logging
 import os
 import re
-import shutil
 from typing import List
 
 from .product import Product
@@ -14,9 +13,9 @@ from ...utils import archive_subdirectory
 from ...utils import check_eol
 from ...utils import get_latest_kernel
 from ...utils import get_mission_and_observer_and_target
-from ...utils import safe_make_directory
 from ...utils import spk_coverage
 from ...utils import utf8len
+from ...utils.staging import stage_file
 
 
 class OrbnumFileProduct(Product):
@@ -69,24 +68,14 @@ class OrbnumFileProduct(Product):
             self.set_product_vid()
 
         #
-        # We generate the kernel directory if not present
+        # We copy the file to the staging directory, unless it is already
+        # there.
         #
-        safe_make_directory(product_path)
+        _, copied = stage_file(
+            setup.orbnum_directory + os.sep + self.name, product_path
+        )
 
-        #
-        # We copy the file to the staging directory.
-        #
-        logging.info('-- Copy %s to staging directory.', self.name)
-
-        if not os.path.isfile(product_path + self.name):
-            shutil.copy2(
-                setup.orbnum_directory + os.sep + self.name,
-                product_path + os.sep + self.name
-            )
-        else:
-            logging.warning('     %s already present in staging directory.',
-                            self.name)
-
+        if not copied:
             self.new_product = False
 
         #
