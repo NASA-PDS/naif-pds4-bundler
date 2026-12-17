@@ -231,7 +231,8 @@ class ReleasePlan:
         :param candidates: Paths of the kernels found for the release.
         :return: File names, in plan order: kernels, meta-kernels, orbnum.
         :raises NPBError: If a meta-kernel given in the configuration does
-                          not exist.
+                          not exist, or the one to infer it from has no
+                          version.
         """
         # Filter the kernels with the patterns in the kernel list from the
         # configuration.
@@ -274,7 +275,8 @@ class ReleasePlan:
         :param patterns: Kernel list patterns from the configuration.
         :return: Meta-kernel file names, in the order they are added.
         :raises NPBError: If a meta-kernel given in the configuration does
-                          not exist.
+                          not exist, or the one to infer it from has no
+                          version.
         """
         if hasattr(self.setup, "mk_inputs"):
             return self._metakernel_from_config()
@@ -319,6 +321,8 @@ class ReleasePlan:
         :param patterns: Kernel list patterns from the configuration.
         :return: A list with the new meta-kernel file name, or an empty list
                  if none can be derived.
+        :raises NPBError: If the latest meta-kernel matches a pattern but its
+                          name does not end with a version.
         """
         # If no meta-kernel was provided via configuration, try to infer
         # the one that needs to be generated.
@@ -352,14 +356,23 @@ class ReleasePlan:
             )
             return []
 
-        version = re.findall(r"_v\d+", mk_name)[0]
+        # The version is the '_v<digits>' that ends the name, right before
+        # the extension: '$' skips any other one found earlier in the name.
+        stem, extension = os.path.splitext(mk_name)
+        version = re.search(r"_v(\d+)$", stem)
 
-        # Strip the "_v" prefix, bump the number, and zero-pad back to the
-        # original width (e.g. "_v01" -> "_v02", "_v009" -> "_v010").
-        new_version = "_v" + str(int(version[2:]) + 1).zfill(len(version) - 2)
+        if not version:
+            raise NPBError(
+                f"Meta-kernel {mk_name} has no version: expected _v<digits> "
+                "right before its extension."
+            )
 
-        # Swap the old version substring for the new one inside the filename.
-        mk_new_name = mk_name.replace(version, new_version, 1)
+        # Add one and zero-pad to the original width ('09' -> '10', '009' ->
+        # '010'). The name is rebuilt by position, so an identical '_v<digits>'
+        # earlier in it is not touched.
+        digits = version.group(1)
+        new_digits = str(int(digits) + 1).zfill(len(digits))
+        mk_new_name = stem[:version.start(1)] + new_digits + extension
 
         logging.warning('-- Plan will include %s', mk_new_name)
 
