@@ -814,17 +814,19 @@ class TestSpiceKernelProductInsertLabel:
         actual_calls = (text.call_count, binary.call_count)
         assert actual_calls == expected_calls
 
-    def test_logs_trailing_blank_line(self, bare_product, tmp_path, caplog):
-        """The blank log line that used to close the label's __init__ now
-        closes insert_label."""
+    def test_logs_no_blank_line(self, bare_product, tmp_path, caplog):
+        """insert_label() adds nothing to the log of the insertion it runs,
+        not even a blank line after it."""
         bare_product.label.name = str(tmp_path / "label.lbl")
         (tmp_path / "label.lbl").write_text(LABEL_CONTENT)
 
+        # The binary insertion is mocked, so any record comes from
+        # insert_label() itself
         with patch.object(SpiceKernelProduct, "_insert_binary_label"):
             with caplog.at_level(logging.INFO):
                 bare_product.insert_label()
 
-        assert caplog.messages == [""]
+        assert caplog.messages == []
 
     @pytest.mark.parametrize(
         "kernel_name", ["fake_kernel.ten", "fake_kernel.bsp"])

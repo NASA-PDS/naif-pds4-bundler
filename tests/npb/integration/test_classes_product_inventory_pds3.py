@@ -96,14 +96,18 @@ class TestInventoryPDS3ProductDiff:
             self, pds3_collection, sandbox, caplog) -> None:
         """The index label does not depend on the diff option.
 
-        The label is written with the diff scope of the run, which looks for
-        a label to compare with, and then written again without it.
+        The label is written and compared with another label, as the
+        pipeline does when the run asks for diffs, and then written again
+        without diffs.
         """
-        # Build and label the index, as the pipeline does
+        # Build the index, then write and compare its label, as the pipeline
+        # does
         with caplog.at_level(logging.INFO):
             inventory = InventoryPDS3Product(
                 pds3_collection.setup, pds3_collection)
-            InventoryPDS3Label(inventory).write_label()
+            index_label = InventoryPDS3Label(inventory)
+            index_label.write_label()
+            index_label.compare()
 
         label = Path(inventory.path).with_suffix(".lbl")
         label_with_diff = label.read_bytes()

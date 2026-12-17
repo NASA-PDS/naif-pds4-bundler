@@ -36,15 +36,36 @@ from ..classes.setup import Setup
 from ..utils.types.datatypes import PipelineArgs
 
 
-def _write_label(run_state: RunState, product, label_cls) -> None:
+def _write_label(run_state: RunState, product, label_cls, *,
+                 trailing_blank_line: bool = True) -> None:
     """Build, write and register the label of a product.
+
+    After writing the label, it reports it as created, compares it with
+    another label when the run asks for diffs, and logs a blank line unless
+    told not to.
 
     :param run_state: Run state the label file gets registered in.
     :param product: Product to label.
     :param label_cls: Label class to build the label with.
+    :param trailing_blank_line: Whether to log a blank line after the
+        messages of the label.
     """
-    product.label = label_cls(product)
-    run_state.register_label_file(product.label.write_label())
+    label = label_cls(product)
+    product.label = label
+    created_file = label.write_label()
+
+    args = label.setup.args
+    logging.info('-- Created %s', created_file)
+    if not args.silent and not args.verbose:
+        print(f'   * Created {created_file}.')
+
+    if args.diff:
+        label.compare()
+
+    if trailing_blank_line:
+        logging.info("")
+
+    run_state.register_label_file(created_file)
 
 
 def run_pipeline(args: PipelineArgs) -> None:
@@ -282,16 +303,19 @@ def run_pipeline(args: PipelineArgs) -> None:
                                                     spice_kernels_collection)
                 run_state.register_product(kernel_product)
 
-                # Labeling used to happen inside SpiceKernelProduct itself; it's
-                # picked here now, same PDS3/PDS4 choice as before.
+                # The label class follows the PDS version of the archive.
                 logging.info('-- Labeling %s...', kernel_product.name)
 
                 if setup.pds_version == "4":
                     _write_label(run_state, kernel_product, SpiceKernelPDS4Label)
 
                 else:
-                    _write_label(run_state, kernel_product, SpiceKernelPDS3Label)
+                    # The blank line goes after the messages of the label
+                    # insertion instead of right after the label's.
+                    _write_label(run_state, kernel_product, SpiceKernelPDS3Label,
+                                 trailing_blank_line=False)
                     kernel_product.insert_label()
+                    logging.info("")
 
                 spice_kernels_collection.add(kernel_product)
 

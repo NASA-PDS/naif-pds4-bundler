@@ -177,8 +177,9 @@ class Bundle:
         # files that are explicitly added.
         #
         if self.setup.pds_version == "3":
-            self._new_files.append(self.setup.staging_directory + "/../dsindex.tab")
-            self._new_files.append(self.setup.staging_directory + "/../dsindex.lbl")
+            parent = Path(self.setup.staging_directory) / ".."
+            self._new_files.append(str(parent / "dsindex.tab"))
+            self._new_files.append(str(parent / "dsindex.lbl"))
 
         logging.info("-- The following files are present in the staging area:")
         for file in staging_files:

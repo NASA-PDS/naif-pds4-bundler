@@ -365,8 +365,6 @@ class SpiceKernelProduct(Product):
         else:
             self._insert_text_label()
 
-        logging.info("")
-
     def _insert_text_label(self) -> None:
         """Insert or update a label in a text kernel.
 
