@@ -875,14 +875,10 @@ def test_write_plan_mk_version_incremented_correctly(tmp_path):
     assert "maven_v010.tm" in plan_contents(setup)
 
 
-@pytest.mark.skip(reason="Bug not fixed yet.")
 def test_write_plan_no_duplicate_mk_appended(tmp_path):
-    """Even if multiple patterns match the MK name, it appears only once.
-
-    NOTE: This test documents the *desired* behavior after the bug fix
-    (loop appends MK once per matching pattern). It will FAIL against
-    the current unpatched code — that failure flags the bug.
-    """
+    """Even if multiple patterns match the MK name, it appears only once."""
+    # A kernel to base the meta-kernel on, and 'maven_v01.tm' already in
+    # the bundle.
     ker_dir = tmp_path / "kernels"
     ker_dir.mkdir()
     (ker_dir / "maven_sc_rec_200101_200201_v01.bsp").touch()
@@ -890,7 +886,7 @@ def test_write_plan_no_duplicate_mk_appended(tmp_path):
     bundle = tmp_path / "bundle"
     make_bundle_structure(bundle, "maven_v01.tm")
 
-    # Two patterns that both match the MK name
+    # Two patterns that both match the MK name.
     json_config = {
         r"maven_sc_rec_\d{6}_\d{6}_v\d+\.bsp": {"description": "SPK."},
         r"maven_v\d+\.tm": {"description": "MK v1."},
@@ -903,77 +899,13 @@ def test_write_plan_no_duplicate_mk_appended(tmp_path):
     )
     setup.bundle_directory = str(bundle)
 
+    # Write the plan, which infers the next meta-kernel from the bundle.
     rp = make_release_plan(setup)
     rp.write_plan()
 
+    # The plan has one meta-kernel line, with the next version.
     mk_lines = [ln for ln in plan_contents(setup) if ".tm" in ln]
-    assert len(mk_lines) == 1
-
-
-def test_write_plan_mk_matching_several_patterns_appended_per_match(tmp_path):
-    """A meta-kernel name matching several patterns is written to the plan
-    once per pattern it matches.
-
-    The test above holds the behavior we want; this one keeps the current
-    one visible until it is fixed.
-    """
-    # The bundle has 'maven_v01.tm' and both meta-kernel patterns match it.
-    ker_dir = tmp_path / "kernels"
-    ker_dir.mkdir()
-    (ker_dir / "maven_sc_rec_200101_200201_v01.bsp").touch()
-
-    bundle = tmp_path / "bundle"
-    make_bundle_structure(bundle, "maven_v01.tm")
-
-    json_config = {
-        r"maven_sc_rec_\d{6}_\d{6}_v\d+\.bsp": {"description": "SPK."},
-        r"maven_v\d+\.tm": {"description": "MK v1."},
-        r"maven_v\d\d\.tm": {"description": "MK v2."},
-    }
-    setup = make_setup(
-        tmp_path,
-        kernels_directory=[str(ker_dir)],
-        json_config=json_config,
-    )
-    setup.bundle_directory = str(bundle)
-
-    make_release_plan(setup).write_plan()
-
-    # The new version is in the plan twice, one per matching pattern.
-    mk_lines = [ln for ln in plan_contents(setup) if ".tm" in ln]
-    assert mk_lines == ["maven_v02.tm", "maven_v02.tm"]
-
-
-def test_write_plan_mk_without_version_raises_index_error(tmp_path):
-    """A meta-kernel that matches a pattern but has no ``_v<digits>`` in its
-    name makes writing the plan fail with an ``IndexError``.
-
-    It keeps the current behavior visible until it is fixed.
-    """
-    # The bundle has 'maven.tm', which the second pattern matches, and the
-    # plan has a kernel, so the version of the meta-kernel is looked for.
-    ker_dir = tmp_path / "kernels"
-    ker_dir.mkdir()
-    (ker_dir / "maven_sc_rec_200101_200201_v01.bsp").touch()
-
-    bundle = tmp_path / "bundle"
-    make_bundle_structure(bundle, "maven.tm")
-
-    json_config = {
-        r"maven_sc_rec_\d{6}_\d{6}_v\d+\.bsp": {"description": "SPK."},
-        r"maven\.tm": {"description": "MK."},
-    }
-    setup = make_setup(
-        tmp_path,
-        kernels_directory=[str(ker_dir)],
-        json_config=json_config,
-    )
-    setup.bundle_directory = str(bundle)
-    rp = make_release_plan(setup)
-
-    # There is no version to read in the name, so the plan cannot be written.
-    with pytest.raises(IndexError):
-        rp.write_plan()
+    assert mk_lines == ["maven_v02.tm"]
 
 
 def test_write_plan_no_mk_inferred_when_no_kernels(tmp_path, caplog):
@@ -1588,52 +1520,92 @@ def test_metakernel_from_config_missing_file_raises(
             [(logging.WARNING, "-- Plan will include maven_v03.tm")],
             id="latest-one-is-used",
         ),
+        # Both patterns match 'maven_v01.tm'.
         pytest.param(
             ["maven_v01.tm"], ["a.bsp"], [MK_PATTERN, r"maven_v\d\d\.tm"],
-            ["maven_v02.tm", "maven_v02.tm"],
-            [(logging.WARNING, "-- Plan will include maven_v02.tm")] * 2,
-            id="one-entry-per-matching-pattern",
+            ["maven_v02.tm"],
+            [(logging.WARNING, "-- Plan will include maven_v02.tm")],
+            id="one-entry-for-several-matching-patterns",
+        ),
+        pytest.param(
+            ["maven_v09.tm"], ["a.bsp"], [MK_PATTERN], ["maven_v10.tm"],
+            [(logging.WARNING, "-- Plan will include maven_v10.tm")],
+            id="carry-to-next-digit",
+        ),
+        # Only the version that ends the name changes, even if an earlier
+        # one is identical to it.
+        pytest.param(
+            ["x_v2_v01.tm"], ["a.bsp"], [r"x_.*\.tm"], ["x_v2_v02.tm"],
+            [(logging.WARNING, "-- Plan will include x_v2_v02.tm")],
+            id="only-ending-version-bumped",
+        ),
+        pytest.param(
+            ["x_v01_v01.tm"], ["a.bsp"], [r"x_.*\.tm"], ["x_v01_v02.tm"],
+            [(logging.WARNING, "-- Plan will include x_v01_v02.tm")],
+            id="repeated-version-text",
+        ),
+        pytest.param(
+            ["maven_v01.TM"], ["a.bsp"], [r"maven_v\d+\.TM"],
+            ["maven_v02.TM"],
+            [(logging.WARNING, "-- Plan will include maven_v02.TM")],
+            id="upper-case-extension-kept",
         ),
     ],
 )
 def test_metakernel_inferred_from_bundle(
         tmp_path, caplog, bundle_mks: list, kernels: list, patterns: list,
         expected: list, expected_logs: list):
-    """The new meta-kernel is the latest one in the bundle with its version
-    increased by one, and it is returned once per pattern that matches it.
-    It is not generated, and a message says so, if the bundle has no
-    meta-kernel, the plan has no kernels or no pattern matches."""
-    # Meta-kernels are only looked for in a directory named 'mk'. The last
-    # case pins what the code does today with overlapping patterns: the
-    # same name is returned once per match.
+    """The new meta-kernel is the latest one in the bundle with the version
+    that ends its name increased by one, and it is returned once even if
+    several patterns match it. It is not generated, and a message says so, if
+    the bundle has no meta-kernel, the plan has no kernels or no pattern
+    matches."""
+    # Meta-kernels are only looked for in a directory named 'mk'.
     mk_dir = tmp_path / "bundle" / "maven_spice" / "spice_kernels" / "mk"
     mk_dir.mkdir(parents=True)
     for name in bundle_mks:
         (mk_dir / name).touch()
     rp = make_release_plan(make_setup(tmp_path))
 
+    # Infer the next meta-kernel, keeping the warnings and errors it logs.
     with caplog.at_level(logging.WARNING):
         result = rp._metakernel_inferred_from_bundle(kernels, patterns)
 
+    # Check both the returned name and what was reported.
     assert result == expected
     assert [(r.levelno, r.getMessage()) for r in caplog.records] == (
         expected_logs
     )
 
 
+@pytest.mark.parametrize(
+    "mk_name",
+    [
+        pytest.param("maven.tm", id="no-version"),
+        pytest.param("maven_v.tm", id="no-digits"),
+        pytest.param("maven_v01_old.tm", id="version-not-at-the-end"),
+    ],
+)
 def test_metakernel_inferred_from_bundle_name_without_version_raises(
-        tmp_path):
-    """A meta-kernel that matches a pattern but has no '_v<digits>' in its
-    name makes the inference fail with an 'IndexError'."""
-    # Pins what the code does today: the version is read without checking
-    # that the name has one.
+        tmp_path, mk_name: str):
+    """A meta-kernel that matches a pattern but whose name does not end with
+    '_v<digits>' before the extension is an error that names it."""
+    # The bundle has only this meta-kernel, inside the 'mk' directory.
     mk_dir = tmp_path / "bundle" / "maven_spice" / "spice_kernels" / "mk"
     mk_dir.mkdir(parents=True)
-    (mk_dir / "maven.tm").touch()
+    (mk_dir / mk_name).touch()
     rp = make_release_plan(make_setup(tmp_path))
 
-    with pytest.raises(IndexError):
-        rp._metakernel_inferred_from_bundle(["a.bsp"], [r"maven\.tm"])
+    # There is a kernel in the plan and the pattern matches all these names,
+    # so the version is looked for.
+    with pytest.raises(NPBError) as error:
+        rp._metakernel_inferred_from_bundle(["a.bsp"], [r"maven.*\.tm"])
+
+    # The message names the meta-kernel and says what was expected.
+    assert str(error.value) == (
+        f"Meta-kernel {mk_name} has no version: expected _v<digits> "
+        "right before its extension."
+    )
 
 
 # ---------------------------------------------------------------------------
