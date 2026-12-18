@@ -540,7 +540,6 @@ class TestWriteLabelLineEndings:
             # read 'pds_version', so the PDS4 settings serve for both.
             setup = label_test_helpers.make_setup_pds4(
                 staging_directory=str(tmp_path), eol_pds3="\r\n")
-            setup.args.silent = True
 
             # The label is written next to this product, inside 'tmp_path'.
             product = label_test_helpers.make_product()
