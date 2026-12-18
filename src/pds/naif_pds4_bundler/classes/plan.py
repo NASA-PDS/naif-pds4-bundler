@@ -1,5 +1,6 @@
 """Implementation of the Release Plan class.
 """
+import glob
 import logging
 import os
 from pathlib import Path
@@ -192,9 +193,7 @@ class ReleasePlan:
 
         In labeling mode, with an input kernel provided, that kernel is the
         only candidate and is returned as given. Otherwise, every configured
-        kernels directory is searched recursively, following linked
-        directories. Files and directories with a dot in their name are
-        candidates, hidden ones are skipped, and the paths are sorted.
+        kernels directory is searched recursively and the paths are sorted.
         Any path containing ``.tm`` is dropped as a meta-kernel, so this also
         leaves out kernels under a directory such as ``foo.tmp``.
 
@@ -214,21 +213,14 @@ class ReleasePlan:
             for k_dir in self.setup.kernels_directory:
                 logging.info('   %s', k_dir)
 
-                # Without its trailing separators, so that they are not
-                # repeated in the paths.
-                top = k_dir.rstrip(f"/{_SEP}") or _SEP
-
-                # The paths are built as text because 'Path' would drop parts
-                # such as './', which changes how they sort.
-                for root, dirs, files in os.walk(top, followlinks=True):
-                    # 'os.walk' only enters the directories left in 'dirs',
-                    # so the list has to be changed in place.
-                    dirs[:] = [d for d in dirs if not d.startswith(".")]
-                    kernels_in_dir += [
-                        f"{root.rstrip(_SEP)}{_SEP}{name}"
-                        for name in dirs + files
-                        if "." in name and not name.startswith(".")
-                    ]
+                # glob.glob is used instead of Path.rglob: rglob returns hidden
+                # entries, follows linked directories only from Python 3.13
+                # (recurse_symlinks), and drops "./" from the paths, which
+                # changes the order they sort in.
+                #
+                # "**/*.*" digs into every subdirectory but only picks up files
+                # that have an extension (a dot in the name).
+                kernels_in_dir += glob.glob(f"{k_dir}/**/*.*", recursive=True)
             #
             # Filter out the meta-kernels from the automatically generated
             # list.
