@@ -2,6 +2,7 @@
 import logging
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock, mock_open, patch
 
@@ -69,8 +70,19 @@ def mock_mission_observer_target():
         yield lookup
 
 
+@pytest.fixture(autouse=True)
+def stage_kernel_mock():
+    """Replace the staging helper, answering with the path it would stage to."""
+    def staged(name: str, directories: list, destination: str,
+               mapping_lookup: Callable) -> tuple:
+        return os.path.join(destination, name), True
+
+    with patch(f"{_MODULE}.stage_kernel", side_effect=staged) as helper:
+        yield helper
+
+
 # ---------------------------------------------------------------------------
-# Fixture: temporary real directory tree so shutil.copy2 works in __init__
+# Fixture: temporary real directory tree for the constructor
 # ---------------------------------------------------------------------------
 
 @pytest.fixture()
@@ -88,14 +100,6 @@ def tmp_env(tmp_path):
         "staging": str(staging),
         "work": str(work),
     }
-
-
-def write_kernel_file(env, name):
-    """Write a dummy kernel file to the kernel directory and return its path."""
-    path = os.path.join(env["kernel_dir"], name)
-    with open(path, "wb") as f:
-        f.write(b"\x00" * 16)
-    return path
 
 
 def write_kernel_list(env, setup, name, description="Test kernel desc",
@@ -136,15 +140,11 @@ def build_product(
     )
     collection = make_collection()
 
-    write_kernel_file(env, name)
     write_kernel_list(env, setup, name)
 
     with (
         patch(f"{_MODULE}.extension_to_type", return_value="spk",
               side_effect=type_side_effect),
-        patch(f"{_MODULE}.safe_make_directory"),
-        patch(f"{_MODULE}.product_mapping", return_value=name),
-        patch(f"{_MODULE}.shutil.copy2"),
         patch(f"{_MODULE}.spk_coverage", return_value=["2000-01-01T00:00:00Z", "2020-01-01T00:00:00Z"]),
         patch(f"{_MODULE}.ck_coverage", return_value=["2000-01-01T00:00:00Z", "2020-01-01T00:00:00Z"]),
         patch(f"{_MODULE}.pck_coverage", return_value=["2000-01-01T00:00:00Z", "2020-01-01T00:00:00Z"]),
@@ -182,13 +182,10 @@ class TestSpiceKernelProductInit:
                            kernels_directory=[tmp_env["kernel_dir"]],
                            working_directory=tmp_env["work"])
         collection = make_collection()
-        write_kernel_file(tmp_env, "test.bsp")
         write_kernel_list(tmp_env, setup, "test.bsp")
 
         with (
             patch(f"{_MODULE}.extension_to_type", return_value="spk"),
-            patch(f"{_MODULE}.safe_make_directory"),
-            patch(f"{_MODULE}.shutil.copy2"),
             patch(f"{_MODULE}.spk_coverage", return_value=["2000T", "2020T"]),
             patch(f"{_MODULE}.Product.__init__", autospec=True,
                   side_effect=fake_product_init),
@@ -210,85 +207,60 @@ class TestSpiceKernelProductInit:
         expected = str(Path(f"{tmp_env['staging']}/data/"))
         assert product.collection_path == expected
 
-    def test_kernel_already_in_staging_sets_new_product_true(
-            self, tmp_env, fake_product_init):
-        """When kernel already exists in staging, new_product should still be True."""
-        setup = make_setup(
-            pds_version="4",
-            staging_directory=tmp_env["staging"],
-            kernels_directory=[tmp_env["kernel_dir"]],
-            working_directory=tmp_env["work"],
-        )
-        collection = make_collection()
+    @pytest.mark.parametrize("pds_version, subdirectory", [
+        ("4", "spice_kernels"), ("3", "data")])
+    def test_stages_kernel_with_helper(
+            self, tmp_env: dict, fake_product_init, stage_kernel_mock: MagicMock,
+            pds_version: str, subdirectory: str) -> None:
+        """The helper gets the name, the configured kernels directories and
+        the type directory, and the product takes the path it returns.
+        """
+        product, setup, _ = build_product(
+            tmp_env, fake_product_init, name="test.bsp",
+            pds_version=pds_version)
 
-        # Pre-create the file in the staging path that __init__ will check
-        spk_dir = os.path.join(tmp_env["staging"], "spice_kernels", "spk")
-        os.makedirs(spk_dir, exist_ok=True)
-        with open(os.path.join(spk_dir, "test.bsp"), "wb") as f:
-            f.write(b"\x00")
+        destination = os.path.join(tmp_env["staging"], subdirectory, "spk", "")
+        stage_kernel_mock.assert_called_once()
+        assert stage_kernel_mock.call_args.args == (
+            "test.bsp", setup.kernels_directory, destination)
+        assert product.path == destination + "test.bsp"
 
-        write_kernel_list(tmp_env, setup, "test.bsp")
+    def test_mapping_lookup_reads_the_product_setup(
+            self, tmp_env: dict, fake_product_init,
+            stage_kernel_mock: MagicMock) -> None:
+        """The lookup given to the helper uses the setup of the product."""
+        _, setup, _ = build_product(tmp_env, fake_product_init)
+        lookup = stage_kernel_mock.call_args.kwargs["mapping_lookup"]
 
-        with (
-            patch(f"{_MODULE}.extension_to_type", return_value="spk"),
-            patch(f"{_MODULE}.safe_make_directory"),
-            patch(f"{_MODULE}.spk_coverage", return_value=["2000T", "2020T"]),
-            patch(f"{_MODULE}.Product.__init__", autospec=True,
-                  side_effect=fake_product_init),
-            patch(f"{_MODULE}.Product.derive_file_attributes"),
-        ):
-            product = SpiceKernelProduct(setup, "test.bsp", collection)
+        with patch(f"{_MODULE}.product_mapping",
+                   return_value="mapped.bsp") as mapping:
+            assert lookup("test.bsp") == "mapped.bsp"
 
-        assert product.new_product is True
+        mapping.assert_called_once_with("test.bsp", setup)
 
-    def test_kernel_found_via_mapping_on_second_loop(
-            self, tmp_env, fake_product_init):
-        """If direct name lookup fails, fallback to product_mapping."""
-        setup = make_setup(
-            pds_version="4",
-            staging_directory=tmp_env["staging"],
-            kernels_directory=[tmp_env["kernel_dir"]],
-            working_directory=tmp_env["work"],
-        )
-        collection = make_collection()
-        # Write file with a different name that mapping resolves to
-        write_kernel_file(tmp_env, "mapped_test.bsp")
-        write_kernel_list(tmp_env, setup, "test.bsp")
+    @pytest.mark.parametrize("copied", [True, False])
+    def test_kernel_is_new_whether_or_not_it_is_copied(
+            self, tmp_env: dict, fake_product_init,
+            stage_kernel_mock: MagicMock, copied: bool) -> None:
+        """A kernel staged by an earlier run is still a new product."""
+        stage_kernel_mock.side_effect = None
+        stage_kernel_mock.return_value = ("test.bsp", copied)
 
-        with (
-            patch(f"{_MODULE}.extension_to_type", return_value="spk"),
-            patch(f"{_MODULE}.safe_make_directory"),
-            patch(f"{_MODULE}.product_mapping", return_value="mapped_test.bsp"),
-            patch(f"{_MODULE}.shutil.copy2"),
-            patch(f"{_MODULE}.spk_coverage", return_value=["2000T", "2020T"]),
-            patch(f"{_MODULE}.Product.__init__", autospec=True,
-                  side_effect=fake_product_init),
-            patch(f"{_MODULE}.Product.derive_file_attributes"),
-        ):
-            product = SpiceKernelProduct(setup, "test.bsp", collection)
+        product, _, _ = build_product(tmp_env, fake_product_init)
 
         assert product.new_product is True
 
-    def test_missing_kernel_raises_error(self, tmp_env):
-        setup = make_setup(
-            pds_version="4",
-            staging_directory=tmp_env["staging"],
-            kernels_directory=[tmp_env["kernel_dir"]],
-            working_directory=tmp_env["work"],
-        )
-        collection = make_collection()
-        # Do NOT write any kernel file
+    def test_staging_error_propagates(
+            self, tmp_env: dict, fake_product_init,
+            stage_kernel_mock: MagicMock) -> None:
+        """An error raised by the helper comes out of the constructor."""
+        error = NPBError("test.bsp not present in kernels.")
+        stage_kernel_mock.side_effect = error
 
-        with (
-            patch(f"{_MODULE}.extension_to_type", return_value="spk"),
-            patch(f"{_MODULE}.safe_make_directory"),
-            patch(f"{_MODULE}.product_mapping", return_value="nonexistent.bsp"),
-        ):
-            with pytest.raises(
-                NPBError,
-                match=f"missing.bsp not present in {re.escape(tmp_env['kernel_dir'])}.",
-            ):
-                SpiceKernelProduct(setup, "missing.bsp", collection)
+        with pytest.raises(NPBError) as raised:
+            build_product(tmp_env, fake_product_init)
+
+        assert raised.value is error
 
     def test_init_stores_missions_observers_targets(
             self, tmp_env, fake_product_init):
