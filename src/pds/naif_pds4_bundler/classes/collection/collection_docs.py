@@ -17,6 +17,7 @@ class DocumentCollection(Collection):
         if setup.pds_version == "3":
             c_type = "DOCUMENT"
         else:
+            # PDS version 4.
             c_type = "document"
 
         super().__init__(c_type, setup, bundle)
