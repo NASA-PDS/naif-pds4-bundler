@@ -16,7 +16,7 @@ class DocumentCollection(Collection):
         """Constructor."""
         if setup.pds_version == "3":
             c_type = "DOCUMENT"
-        elif setup.pds_version == "4":
+        else:
             c_type = "document"
 
         super().__init__(c_type, setup, bundle)

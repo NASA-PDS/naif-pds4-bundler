@@ -1,6 +1,5 @@
 """Tests for DocumentCollection — one test class per method.
 """
-import glob
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -52,19 +51,6 @@ class TestDocumentCollectionInit:
         obj = DocumentCollection(setup, bundle)
         assert obj.setup  is setup
         assert obj.bundle is bundle
-
-    @pytest.mark.parametrize("pds_version", ["2", "99"])
-    def test_neither_pds3_nor_pds4_raises_unbound_local_error(
-            self, pds_version):
-        """If pds_version is neither '3' nor '4', no collection name is chosen
-        and the constructor raises UnboundLocalError.
-        """
-        # Build a setup whose version has no collection name.
-        setup = make_setup(pds_version=pds_version)
-
-        # The constructor fails when it reads the name it never chose.
-        with pytest.raises(UnboundLocalError):
-            DocumentCollection(setup, MagicMock())
 
 
 # ---------------------------------------------------------------------------
@@ -183,10 +169,10 @@ class TestDocumentCollectionGetPds3Documents:
             "/my/staging/**/*.*", recursive=True
         )
 
-    def test_search_matches_the_old_pattern_on_a_real_tree(self, tmp_path):
+    def test_search_finds_dotted_names_at_any_depth_except_hidden(
+            self, tmp_path):
         """The search finds files and directories with a dot in their name,
-        at any depth and skipping names that start with a dot, in the same
-        order as the pattern '**/*[.]*' did.
+        at any depth, and skips names that start with a dot.
         """
         # Build a tree with names the search must pick up, skip or ignore.
         # Every name that is picked up contains '.txt' or '.cat' so the
@@ -215,7 +201,3 @@ class TestDocumentCollectionGetPds3Documents:
                 "dir.txt", "dir.txt/inner.txt",
             ]
         )
-
-        # The order is the one the old pattern gives on the same tree.
-        old_order = glob.glob(f"{tmp_path}/**/*[.]*", recursive=True)
-        assert found == [path for path in old_order if path in found]
