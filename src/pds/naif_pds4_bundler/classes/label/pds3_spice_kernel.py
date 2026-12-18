@@ -21,6 +21,24 @@ class SpiceKernelPDS3Label(PDS3Label):
     :param product: SPICE Kernel product to be labeled
     """
 
+    # Fields whose quotes are removed, with the value each one keeps quoted.
+    _QUOTE_STRIPPED_FIELDS = {
+        "TARGET_NAME": None,
+        "PRODUCT_VERSION_TYPE": None,
+        "PLATFORM_OR_MOUNTING_NAME": _NOT_APPLICABLE,
+    }
+
+    @staticmethod
+    def _strip_quotes(value: str, keep: str | None = None) -> str:
+        """Remove the double quotes around a label value.
+
+        The text between the first two quotes is returned. A value without
+        quotes, or one equal to 'keep', is returned as it is.
+        """
+        if value == keep or '"' not in value:
+            return value
+        return value.split('"')[1]
+
     def __init__(self, product) -> None:
         """Constructor."""
         super().__init__(product)
@@ -74,22 +92,12 @@ class SpiceKernelPDS3Label(PDS3Label):
                 self._label_fields[maklabel_key] = maklabel_val
 
         #
-        # Remove the quotes from the target name and product version type.
+        # Remove the quotes from the fields that are stored without them.
         #
-        if ("TARGET_NAME" in self._label_fields
-                and  '"' in self._label_fields["TARGET_NAME"]):
-            self._label_fields["TARGET_NAME"] = self._label_fields["TARGET_NAME"].split('"')[1]
-
-        if ("PRODUCT_VERSION_TYPE" in self._label_fields
-                and '"' in self._label_fields["PRODUCT_VERSION_TYPE"]):
-            self._label_fields["PRODUCT_VERSION_TYPE"] = self._label_fields["PRODUCT_VERSION_TYPE"].split('"')[1]
-
-        if ("PLATFORM_OR_MOUNTING_NAME" in self._label_fields
-            and '"' in self._label_fields["PLATFORM_OR_MOUNTING_NAME"]
-                and self._label_fields["PLATFORM_OR_MOUNTING_NAME"]
-                != _NOT_APPLICABLE):
-            self._label_fields["PLATFORM_OR_MOUNTING_NAME"] = self._label_fields[
-                "PLATFORM_OR_MOUNTING_NAME"].split('"')[1]
+        for field, keep in self._QUOTE_STRIPPED_FIELDS.items():
+            if field in self._label_fields:
+                self._label_fields[field] = self._strip_quotes(
+                    self._label_fields[field], keep)
 
     @spice_exception_handler
     def set_sclk_times(self, product, system="UTC"):
@@ -121,15 +129,17 @@ class SpiceKernelPDS3Label(PDS3Label):
 
         self._label_fields["NAIF_INSTRUMENT_ID"] = format_multiple_values(naif_instrument_id)
 
-    def format_description(self, description):
-        """Format the SPICE kernel description appropriately.
+    @staticmethod
+    def format_description(description: str) -> str:
+        """Wrap the kernel description so it fits in the label.
 
-        The first line goes from character 33 to 78.
-        Successive lines go from character  1 to 78.
-        Last line has a blank space after the full stop.
+        The first line starts at column 33, right after the keyword, and
+        the next ones start at column 1. Words are never cut, and no line
+        goes past column 76, except the last one: it ends with a space and
+        a closing double quote, so it can reach column 78.
 
-        :return: Formatted label description
-        :rtype: str
+        :param description: Kernel description.
+        :return: Description value as it goes in the label.
         """
         description = description.split()
 
