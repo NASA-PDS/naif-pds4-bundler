@@ -1226,7 +1226,7 @@ def test_product_mapping_missing_mapping(tmp_path, kwargs, expectation,
     with expectation:
         result = files.product_mapping("NON_EXISTENT", setup, **kwargs)
 
-    assert result == expected
+    assert result is expected
 
 # ----------------------------------------------------------------------------
 # files.replace_string_in_file test
