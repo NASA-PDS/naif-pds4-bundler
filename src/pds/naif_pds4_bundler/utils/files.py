@@ -13,11 +13,14 @@ import re
 import shutil
 from pathlib import Path
 import tempfile
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, TYPE_CHECKING
 
 import spiceypy
 
 from ..classes.exceptions import NPBError, NPBInternalError
+
+if TYPE_CHECKING:
+    from ..classes.setup import Setup
 
 #: Raised by open()/read() on a text file that can't be read (OSError) or
 #: isn't valid UTF-8 (UnicodeDecodeError, for files opened with
@@ -340,20 +343,17 @@ def add_crs_to_file(file: str, eol: str) -> None:
         raise NPBError(f"Carriage return adding error for {file}.")
 
 
-def check_list_duplicates(list_of_elements):
+def check_list_duplicates(list_of_elements: list) -> bool:
     """Check if given list contains any duplicates.
 
-    :param list_of_elements: List of SPICE kernel names
-    :type list_of_elements: list
-    :return: True if the input list contains
-             duplicates, False otherwise
-    :rtype: bool
-    """
-    for elem in list_of_elements:
-        if list_of_elements.count(elem) > 1:
-            return True
+    The elements must be hashable (e.g. kernel names or product paths).
 
-    return False
+    :param list_of_elements: List of SPICE kernel names or product paths
+    :return: True if the input list contains duplicates, False otherwise
+    """
+    # A set keeps one copy of each element, so it is shorter than the list
+    # exactly when the list has repeats.
+    return len(list_of_elements) != len(set(list_of_elements))
 
 
 def get_context_products(setup):
@@ -1004,16 +1004,19 @@ def format_multiple_values(value):
     return value
 
 
-def product_mapping(name, setup, cleanup=True):
+def product_mapping(name: str, setup: Setup,
+                    raise_if_missing: bool = True) -> str | bool:
     """Look up the mapping of a kernel in the current release's kernel list.
 
     :param name: Name of the kernel to look up.
     :param setup: NPB run Setup, used to locate the kernel list file.
-    :param cleanup: When False, a missing mapping is an expected result
-        because the caller is only probing, so nothing is raised.
-    :return: The mapping, or ``False`` if there is none and ``cleanup`` is
-        False.
-    :raises NPBError: if there is no mapping and ``cleanup`` is True.
+    :param raise_if_missing: If True, a missing mapping raises NPBError. If
+        False, it is not an error and ``False`` is returned, for callers
+        that only want to probe.
+    :return: The mapping, or ``False`` if there is none and
+        ``raise_if_missing`` is False.
+    :raises NPBError: if there is no mapping and ``raise_if_missing`` is
+        True.
     """
     kernel_list_file = (
         setup.working_directory + os.sep + f"{setup.mission_acronym}_{setup.run_type}_"
@@ -1031,12 +1034,7 @@ def product_mapping(name, setup, cleanup=True):
                 mapping = line.split("=")[-1].strip()
                 get_map = False
 
-    #
-    # If cleanup is not being performed this is an indication that if the kernel
-    # mapping does not exist, this can be intentional and therefore an error
-    # does not have to be reported.
-    #
-    if not mapping and cleanup:
+    if not mapping and raise_if_missing:
         raise NPBError(f"{name} does not have mapping on {kernel_list_file}.")
 
     return mapping

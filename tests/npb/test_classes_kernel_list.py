@@ -2901,7 +2901,7 @@ class TestKernelListCheckProducts:
         kernel_list.check_products()
 
         mocks.product_mapping.assert_called_once_with(
-            product, kernel_list.setup, cleanup=False)
+            product, kernel_list.setup, raise_if_missing=False)
         # '.bc' is binary: skips text checks, runs architecture + endianness.
         mocks.check_eol.assert_not_called()
         mocks.check_kernel_integrity.assert_called_once_with(expected_path)

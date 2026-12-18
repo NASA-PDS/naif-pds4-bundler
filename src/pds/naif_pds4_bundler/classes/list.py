@@ -855,8 +855,9 @@ class KernelList:
                                 os.path.join(root, ker)
                                 for root, dirs, files in os.walk(directory)
                                 for ker in files
-                                if product_mapping(product, self.setup, cleanup=False)
-                                == ker
+                                if product_mapping(
+                                    product, self.setup, raise_if_missing=False
+                                ) == ker
                             ]
                             origin_paths.append(file[0])
 
