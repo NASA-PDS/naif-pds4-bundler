@@ -338,13 +338,9 @@ def check_list_duplicates(list_of_elements: list) -> bool:
     :param list_of_elements: List of SPICE kernel names or product paths
     :return: True if the input list contains duplicates, False otherwise
     """
-    seen = set()
-    for elem in list_of_elements:
-        if elem in seen:
-            return True
-        seen.add(elem)
-
-    return False
+    # A set keeps one copy of each element, so it is shorter than the list
+    # exactly when the list has repeats.
+    return len(list_of_elements) != len(set(list_of_elements))
 
 
 def get_context_products(setup):
