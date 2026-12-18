@@ -10,9 +10,6 @@ import stat
 from .exceptions import NPBError
 from ..utils import normalize_to_list
 
-# The separator of the platform: '/', or '\\' on Windows.
-_SEP = str(Path("/"))
-
 
 class ReleasePlan:
     """Class to represent the release plan.
@@ -396,25 +393,15 @@ class ReleasePlan:
         if not self.setup.orbnum_directory or self.setup.args.faucet == "labels":
             return []
 
-        orbnum_dir = self.setup.orbnum_directory
-        try:
-            names = [path.name for path in Path(orbnum_dir).iterdir()]
-        except OSError:
-            # A missing or unreadable directory contributes no files.
-            names = []
-
-        # Built as text, so that the log shows the directory as configured.
-        prefix = orbnum_dir.rstrip(f"/{_SEP}") + _SEP
-
         result = []
-        for name in names:
-            if name.startswith("."):
-                continue
-
+        for orbnum_path in glob.glob(f"{self.setup.orbnum_directory}/*"):
             for orbnum in self.setup.orbnum:
-                if re.match(orbnum["pattern"], name):
-                    logging.warning('-- Plan will include %s', prefix + name)
-                    result.append(name)
+
+                if re.match(orbnum["pattern"], Path(orbnum_path).name):
+
+                    logging.warning('-- Plan will include %s', orbnum_path)
+
+                    result.append(Path(orbnum_path).name)
 
         return result
 
