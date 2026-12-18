@@ -8,7 +8,6 @@ from spiceypy.utils.exceptions import SpiceyPyError
 from pds.naif_pds4_bundler.classes.exceptions import NPBError
 from pds.naif_pds4_bundler.classes.label.pds3_spice_kernel import (
     SpiceKernelPDS3Label,
-    _strip_quotes,
 )
 
 # ---------------------------------------------------------------------------
@@ -393,7 +392,7 @@ class TestSpiceKernelPDS3LabelFormatDescription:
 # ===========================================================================
 
 class TestStripQuotes:
-    """Tests for _strip_quotes (pure string logic)."""
+    """Tests for SpiceKernelPDS3Label._strip_quotes (pure string logic)."""
 
     @pytest.mark.parametrize("value, keep, expected", [
         pytest.param('"MARS"', None, 'MARS', id="quoted"),
@@ -410,7 +409,7 @@ class TestStripQuotes:
         A value without quotes, or one equal to 'keep', is left as it is.
         """
         # Strip the quotes, with 'keep' as the value that must stay quoted
-        result = _strip_quotes(value, keep)
+        result = SpiceKernelPDS3Label._strip_quotes(value, keep)
 
         # Only the text inside the first pair of quotes is left
         assert result == expected

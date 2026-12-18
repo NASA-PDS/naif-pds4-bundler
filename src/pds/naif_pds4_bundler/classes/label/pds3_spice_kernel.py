@@ -14,30 +14,30 @@ from ...utils import (
 # PDS3 string values keep their double quotes inside the label.
 _NOT_APPLICABLE = '"N/A"'
 
-# Fields whose quotes are removed, with the value each one keeps quoted.
-_QUOTE_STRIPPED_FIELDS = {
-    "TARGET_NAME": None,
-    "PRODUCT_VERSION_TYPE": None,
-    "PLATFORM_OR_MOUNTING_NAME": _NOT_APPLICABLE,
-}
-
-
-def _strip_quotes(value: str, keep: str | None = None) -> str:
-    """Remove the double quotes around a label value.
-
-    The text between the first two quotes is returned. A value without
-    quotes, or one equal to 'keep', is returned as it is.
-    """
-    if value == keep or '"' not in value:
-        return value
-    return value.split('"')[1]
-
 
 class SpiceKernelPDS3Label(PDS3Label):
     """Class to generate a PDS3 SPICE Kernel Label.
 
     :param product: SPICE Kernel product to be labeled
     """
+
+    # Fields whose quotes are removed, with the value each one keeps quoted.
+    _QUOTE_STRIPPED_FIELDS = {
+        "TARGET_NAME": None,
+        "PRODUCT_VERSION_TYPE": None,
+        "PLATFORM_OR_MOUNTING_NAME": _NOT_APPLICABLE,
+    }
+
+    @staticmethod
+    def _strip_quotes(value: str, keep: str | None = None) -> str:
+        """Remove the double quotes around a label value.
+
+        The text between the first two quotes is returned. A value without
+        quotes, or one equal to 'keep', is returned as it is.
+        """
+        if value == keep or '"' not in value:
+            return value
+        return value.split('"')[1]
 
     def __init__(self, product) -> None:
         """Constructor."""
@@ -94,9 +94,9 @@ class SpiceKernelPDS3Label(PDS3Label):
         #
         # Remove the quotes from the fields that are stored without them.
         #
-        for field, keep in _QUOTE_STRIPPED_FIELDS.items():
+        for field, keep in self._QUOTE_STRIPPED_FIELDS.items():
             if field in self._label_fields:
-                self._label_fields[field] = _strip_quotes(
+                self._label_fields[field] = self._strip_quotes(
                     self._label_fields[field], keep)
 
     @spice_exception_handler
