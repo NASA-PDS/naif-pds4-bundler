@@ -91,11 +91,12 @@ def test_kernel_already_staged_is_a_new_product_with_a_warning(
     """A kernel staged by an earlier run is kept, warned about, and still a
     new product.
     """
-    # Leave a copy of the kernel in the staging area, as an earlier run
-    # would have done, and none in the kernels directory
+    # Move the kernel into the staging area, as an earlier run would have
+    # left it, so the kernels directory has no copy and only the staged
+    # one can be used
     staged = Path(mro_setup.staging_directory) / "data" / "sclk" / NAME
     staged.parent.mkdir()
-    staged.write_bytes(install_kernel(KERNEL).read_bytes())
+    install_kernel(KERNEL).replace(staged)
 
     # Build the product, which finds the kernel already staged
     with caplog.at_level(logging.INFO):
