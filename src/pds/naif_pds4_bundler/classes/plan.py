@@ -209,6 +209,11 @@ class ReleasePlan:
             for k_dir in self.setup.kernels_directory:
                 logging.info('   %s', k_dir)
 
+                # glob.glob is used instead of Path.rglob: rglob returns hidden
+                # entries, follows linked directories only from Python 3.13
+                # (recurse_symlinks), and drops "./" from the paths, which
+                # changes the order they sort in.
+                #
                 # "**/*.*" digs into every subdirectory but only picks up files
                 # that have an extension (a dot in the name).
                 kernels_in_dir += glob.glob(f"{k_dir}/**/*.*", recursive=True)
@@ -291,23 +296,14 @@ class ReleasePlan:
 
         mks = normalize_to_list(self.setup.mk_inputs["file"])
         for mk in mks:
-            mk_new_name = mk.split(os.sep)[-1]
+            mk_new_name = Path(mk).name
 
-            # Accept mk as given, or fall back to resolving it against
-            # the current working directory.
-            if os.path.isfile(mk):
-                mk_path = mk
-
-            else:
-                mk_path = os.getcwd() + os.sep + mk
-
-            if os.path.isfile(mk_path):
-                result.append(mk_new_name)
-
-            else:
+            if not os.path.isfile(mk):
                 raise NPBError("Meta-kernel provided via configuration "
                                f"{mk_new_name} does not exist."
                                )
+
+            result.append(mk_new_name)
 
         return result
 
@@ -392,11 +388,11 @@ class ReleasePlan:
         for orbnum_path in glob.glob(f"{self.setup.orbnum_directory}/*"):
             for orbnum in self.setup.orbnum:
 
-                if re.match(orbnum["pattern"], orbnum_path.split(os.sep)[-1]):
+                if re.match(orbnum["pattern"], Path(orbnum_path).name):
 
                     logging.warning('-- Plan will include %s', orbnum_path)
 
-                    result.append(orbnum_path.split(os.sep)[-1])
+                    result.append(Path(orbnum_path).name)
 
         return result
 
